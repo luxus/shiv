@@ -691,19 +691,14 @@ pub fn apply(paths: &GamePaths, entries: &[ConfigEntry]) -> Result<(), PerfError
     if edited == text {
         return Ok(());
     }
-    let meta = fs::metadata(&path).map_err(io_err("read", &path))?;
-    // A rename would replace a read-only file anyway, so check first. The
-    // open (without truncating) also catches a file owned by someone else.
-    if meta.permissions().readonly() {
-        return Err(PerfError::ReadOnly(path));
-    }
-    if let Err(e) = fs::OpenOptions::new().append(true).open(&path) {
-        return Err(if e.kind() == io::ErrorKind::PermissionDenied {
+    if let Some(error) = edit_error(&path) {
+        return Err(if error.kind() == io::ErrorKind::PermissionDenied {
             PerfError::ReadOnly(path)
         } else {
-            io_err("open", &path)(e)
+            io_err("open", &path)(error)
         });
     }
+    let meta = fs::metadata(&path).map_err(io_err("read", &path))?;
     let original = sibling(&path, ORIGINAL_SUFFIX);
     let written = load_gameinfo_record(&paths.addons).map(|r| r.stamp);
     let state = classify_gameinfo(&text, &edited, written);
@@ -721,6 +716,96 @@ pub fn apply(paths: &GamePaths, entries: &[ConfigEntry]) -> Result<(), PerfError
         return Err(err);
     }
     Ok(())
+}
+
+/// Whether the read-only attribute or a denied append open should block an edit
+/// that has not been confirmed replaceable.
+///
+/// `confirmed_replaceable` is a probe that matches [`std::fs::rename`], which
+/// is how Shiv writes `gameinfo.gi`. On Windows that rename replaces a
+/// `FILE_ATTRIBUTE_READONLY` file (`std` retries with
+/// `FILE_RENAME_FLAG_REPLACE_IF_EXISTS`), while `OpenOptions::write(true)`
+/// asks for `GENERIC_WRITE` and fails. Treating that failure as read-only
+/// warned even though the edit was written.
+#[must_use]
+pub(crate) const fn edit_blocked(
+    readonly_attribute: bool,
+    append_denied: bool,
+    confirmed_replaceable: bool,
+) -> bool {
+    (readonly_attribute || append_denied) && !confirmed_replaceable
+}
+
+/// Why `path` cannot be replaced the way [`apply`] writes it, or `None` when
+/// the replace can proceed.
+pub(crate) fn edit_error(path: &Path) -> Option<io::Error> {
+    let meta = match fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(error) => return Some(error),
+    };
+    let readonly = meta.permissions().readonly();
+    let append_error = fs::OpenOptions::new().append(true).open(path).err();
+    let append_denied = append_error.is_some();
+    let confirmed = if edit_blocked(readonly, append_denied, false) {
+        replace_confirmed(path)
+    } else {
+        false
+    };
+    if edit_blocked(readonly, append_denied, confirmed) {
+        Some(
+            append_error
+                .unwrap_or_else(|| io::Error::new(io::ErrorKind::PermissionDenied, "read-only")),
+        )
+    } else {
+        None
+    }
+}
+
+/// Unix rename honors a missing write bit, so a failed append is final.
+#[cfg(not(windows))]
+fn replace_confirmed(_path: &Path) -> bool {
+    false
+}
+
+/// Windows `fs::rename` replaces a read-only file when the directory accepts a
+/// new file and the destination can be opened for delete. That is the access
+/// the standard library uses after `MoveFileEx` returns access denied.
+#[cfg(windows)]
+fn replace_confirmed(path: &Path) -> bool {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static PROBE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    else {
+        return false;
+    };
+    let probe = parent.join(format!(
+        ".shiv-replace-probe-{}-{}",
+        std::process::id(),
+        PROBE_SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let created = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe);
+    if created.is_err() {
+        return false;
+    }
+    drop(created);
+    if fs::remove_file(&probe).is_err() {
+        return false;
+    }
+    use std::os::windows::fs::OpenOptionsExt;
+    // DELETE. Rust's rename fallback opens the destination with this and no
+    // write bits, which FILE_ATTRIBUTE_READONLY does not block.
+    const DELETE_ACCESS: u32 = 0x0001_0000;
+    fs::OpenOptions::new()
+        .access_mode(DELETE_ACCESS)
+        .open(path)
+        .is_ok()
 }
 
 fn sibling(path: &Path, suffix: &str) -> PathBuf {
@@ -1377,4 +1462,21 @@ fn verify(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod edit_probe_tests {
+    use super::edit_blocked;
+
+    #[test]
+    fn a_replaceable_file_is_not_blocked_by_the_read_only_bit_or_a_failed_append() {
+        assert!(edit_blocked(true, true, false));
+        assert!(edit_blocked(true, false, false));
+        assert!(edit_blocked(false, true, false));
+        // Windows: the attribute is set and append is denied, but rename can
+        // still replace the file. That is the case the old GENERIC_WRITE open
+        // reported as read-only while the edit was written.
+        assert!(!edit_blocked(true, true, true));
+        assert!(!edit_blocked(false, false, false));
+    }
 }

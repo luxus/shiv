@@ -1,12 +1,14 @@
-//! Pre-launch health check: read-only inspection of the addons folder and
-//! `gameinfo.gi`. Nothing here writes, renames or deletes; repair is separate.
+//! Pre-launch health check: inspection of the addons folder and `gameinfo.gi`.
+//! It does not modify `gameinfo.gi`. On Windows, a cheap open that fails may
+//! create and remove a sibling file to see whether Shiv's replace would
+//! succeed. Repair is separate.
 //!
 //! Search-path detection follows the old manager's `gameinfo_search_paths.rs`
 //! (`KeyValues` sites under `GameInfo/FileSystem/SearchPaths`, conditions resolved
 //! for the Windows game client) without its editing logic.
 
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -353,9 +355,9 @@ fn check_gameinfo(paths: &GamePaths, findings: &mut Vec<Finding>) {
             return;
         }
     };
-    // Opening for writing without create, truncate or append changes nothing on
-    // disk; it is the reliable test (ownership, ACLs, read-only mounts).
-    if let Err(e) = OpenOptions::new().write(true).open(gameinfo) {
+    // Same answer as the editor: a failed GENERIC_WRITE open is not "read-only".
+    // On Windows that open is denied for a Steam file Rust's rename still replaces.
+    if let Some(e) = perf::edit_error(gameinfo) {
         findings.push(Finding::new(
             FindingKind::GameinfoUnwritable,
             gameinfo,

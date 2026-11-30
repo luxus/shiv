@@ -325,6 +325,31 @@ fn writable_gameinfo_is_left_untouched() {
     assert_eq!(after.modified().unwrap(), before.modified().unwrap());
 }
 
+#[cfg(windows)]
+#[test]
+fn the_readonly_attribute_does_not_make_a_replaceable_gameinfo_unwritable() {
+    let game = Game::new();
+    let mut perms = fs::metadata(&game.paths.gameinfo).unwrap().permissions();
+    perms.set_readonly(true);
+    fs::set_permissions(&game.paths.gameinfo, perms).unwrap();
+    let bytes = fs::read(&game.paths.gameinfo).unwrap();
+    // The old probe: GENERIC_WRITE is denied when the attribute is set.
+    if fs::OpenOptions::new()
+        .write(true)
+        .open(&game.paths.gameinfo)
+        .is_ok()
+    {
+        eprintln!("skipped: the read-only attribute did not deny GENERIC_WRITE");
+        return;
+    }
+    let findings = game.check();
+    assert!(
+        !kinds(&findings).contains(&FindingKind::GameinfoUnwritable),
+        "rename can replace this file, so it is not read-only: {findings:#?}"
+    );
+    assert_eq!(fs::read(&game.paths.gameinfo).unwrap(), bytes);
+}
+
 /// A header claiming a 4 GiB directory on a tiny file is reported as
 /// truncated from the header alone (vpk-parser's own test checks allocation).
 #[test]
@@ -348,16 +373,8 @@ fn gameinfo_unwritable_is_reported() {
     let game = Game::new();
     fs::set_permissions(&game.paths.gameinfo, fs::Permissions::from_mode(0o444)).unwrap();
     let findings = game.check();
-    // Root can write anyway; the check is meaningless there (the writable
-    // path is covered by `writable_gameinfo_is_left_untouched`).
-    if fs::OpenOptions::new()
-        .write(true)
-        .open(&game.paths.gameinfo)
-        .is_ok()
-    {
-        eprintln!("skipped: 0444 does not stop this user (root?) from writing");
-        return;
-    }
+    // No write bits: the editor refuses before renaming, including when this
+    // process is root and a GENERIC_WRITE open would succeed.
     assert_eq!(
         kinds(&findings),
         vec![FindingKind::GameinfoUnwritable],

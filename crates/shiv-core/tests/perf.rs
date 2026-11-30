@@ -238,6 +238,28 @@ fn apply_none_comments_key_out() {
     );
 }
 
+#[cfg(windows)]
+#[test]
+fn apply_writes_when_the_readonly_attribute_does_not_block_rename() {
+    let (_d, paths) = fixture(GAMEINFO);
+    let mut perms = fs::metadata(&paths.gameinfo).unwrap().permissions();
+    perms.set_readonly(true);
+    fs::set_permissions(&paths.gameinfo, perms).unwrap();
+    if fs::OpenOptions::new()
+        .write(true)
+        .open(&paths.gameinfo)
+        .is_ok()
+    {
+        eprintln!("skipped: the read-only attribute did not deny GENERIC_WRITE");
+        return;
+    }
+    perf::apply(&paths, &[entry(&["ConVars", "fps_max"], Some("1"))]).unwrap();
+    assert!(
+        read(&paths.gameinfo).contains("fps_max 1"),
+        "the edit was written"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn apply_fails_cleanly_on_readonly_gameinfo() {
