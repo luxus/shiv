@@ -11,6 +11,7 @@
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
+use std::path::{Path, PathBuf};
 
 use kv_parser::{ParseOptions, SourceDocument, SourceKind, line_start};
 
@@ -113,8 +114,34 @@ pub fn fix_addons_mount(paths: &GamePaths) -> io::Result<bool> {
     let Some(fixed) = with_addons_mount(&text)? else {
         return Ok(false);
     };
+    // Same files Performance writes before an edit: the first original, and
+    // the text from just before this change.
+    backup_before_edit(&paths.gameinfo, &text)?;
     vanilla::write_replace(&paths.gameinfo, &fixed)?;
     Ok(true)
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(suffix);
+    path.with_file_name(name)
+}
+
+fn backup_before_edit(path: &Path, text: &str) -> io::Result<()> {
+    let permissions = fs::metadata(path)?.permissions();
+    let original = with_suffix(path, ".shiv-orig");
+    if !original.exists() {
+        crate::fs_util::write_atomic_with_permissions(
+            &original,
+            text.as_bytes(),
+            Some(permissions.clone()),
+        )?;
+    }
+    crate::fs_util::write_atomic_with_permissions(
+        &with_suffix(path, ".bak"),
+        text.as_bytes(),
+        Some(permissions),
+    )
 }
 
 #[cfg(test)]
@@ -163,10 +190,25 @@ mod tests {
         fs::write(&paths.gameinfo, STOCK).unwrap();
         assert!(fix_addons_mount(&paths).unwrap());
         assert!(!fix_addons_mount(&paths).unwrap());
-        assert!(
-            fs::read_to_string(&paths.gameinfo)
+        let written = fs::read_to_string(&paths.gameinfo).unwrap();
+        assert!(written.contains("citadel/addons"));
+        assert_eq!(
+            fs::read_to_string(with_suffix(&paths.gameinfo, ".bak")).unwrap(),
+            STOCK
+        );
+        assert_eq!(
+            fs::read_to_string(with_suffix(&paths.gameinfo, ".shiv-orig")).unwrap(),
+            STOCK
+        );
+        // A second fix does not refresh the backup of the already-mounted file.
+        let bak = fs::metadata(with_suffix(&paths.gameinfo, ".bak")).unwrap();
+        assert!(!fix_addons_mount(&paths).unwrap());
+        assert_eq!(
+            fs::metadata(with_suffix(&paths.gameinfo, ".bak"))
                 .unwrap()
-                .contains("citadel/addons")
+                .modified()
+                .unwrap(),
+            bak.modified().unwrap()
         );
 
         fs::write(&paths.gameinfo, STOCK).unwrap();
