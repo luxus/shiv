@@ -90,6 +90,8 @@ pub(crate) const CANCELLED_TEXT: &str = "Stopped waiting for Deadlock. If Steam 
 /// Where the game process cannot be detected: the request went to Steam and
 /// that is all Shiv can know.
 pub(crate) const SENT_TEXT: &str = "Launch request sent to Steam.";
+/// How long [`SENT_TEXT`] stays. One dismiss, not a poll.
+const SENT_DISMISS_AFTER: Duration = Duration::from_secs(4);
 
 fn timed_out_text(timeout: Duration) -> String {
     let secs = timeout.as_secs();
@@ -597,6 +599,12 @@ impl Launch {
         });
         *self.last.borrow_mut() = Some((paths.clone(), findings.clone(), stale));
         self.last_checked.set(Some(Instant::now()));
+        if problems == 0 {
+            // A fix that cleared the list used to leave the dialog on
+            // "these can stop mods" and Launch anyway.
+            self.fresh_dialog.set(false);
+            self.with_state(|s| s.set_dialog_open(false));
+        }
         if running {
             // Started outside Shiv (or before it): follow it until it exits
             // instead of launching a second time.
@@ -700,10 +708,29 @@ impl Launch {
             Ok(t) => (t, false),
             Err(t) => (t, true),
         };
+        let dismiss_sent = !error && text == SENT_TEXT;
         self.with_state(|s| {
             s.set_busy(false);
             s.set_status_text(text.into());
             s.set_status_error(error);
+        });
+        if dismiss_sent {
+            self.arm_sent_dismiss();
+        }
+    }
+
+    /// The Steam handoff is not a state we keep on screen. One shot, and only
+    /// if that note is still the one showing.
+    fn arm_sent_dismiss(&self) {
+        let weak = self.weak.clone();
+        slint::Timer::single_shot(SENT_DISMISS_AFTER, move || {
+            let Some(app) = weak.upgrade() else {
+                return;
+            };
+            let state = app.global::<LaunchState>();
+            if state.get_status_text() == SENT_TEXT {
+                state.set_status_text("".into());
+            }
         });
     }
 }
