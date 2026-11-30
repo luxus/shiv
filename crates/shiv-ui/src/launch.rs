@@ -575,7 +575,16 @@ impl Launch {
                 self.rows.set_vec(Vec::new());
                 *self.last.borrow_mut() = None;
                 self.last_checked.set(None);
-                self.with_state(|s| s.set_repair_stale(false));
+                self.fresh_dialog.set(false);
+                // An empty findings list is the "Ready to launch" copy. A
+                // failed check is not that, so the dialog must not stay up.
+                self.with_state(|s| {
+                    s.set_repair_stale(false);
+                    s.set_dialog_open(false);
+                    s.set_can_fix_mount(false);
+                    s.set_problems_text("".into());
+                    s.set_problems_short("".into());
+                });
                 self.status_from_check.set(true);
                 return self.finish(Err(text));
             }

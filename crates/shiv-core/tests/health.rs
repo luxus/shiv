@@ -347,8 +347,9 @@ fn the_readonly_attribute_is_reported_and_left_unchanged() {
     );
 }
 
-/// A handle that shares delete but not write makes `OpenOptions::write` fail.
-/// The editor's rename still replaces the file, so that is not a finding.
+/// A handle that shares delete but not write makes a write open fail with
+/// `ERROR_SHARING_VIOLATION`. That is not a read-only file, and the check
+/// does not rewrite it.
 #[cfg(windows)]
 #[test]
 fn a_share_delete_handle_is_not_a_read_only_gameinfo() {

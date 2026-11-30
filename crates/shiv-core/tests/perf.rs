@@ -257,8 +257,8 @@ fn apply_refuses_a_readonly_attribute_without_changing_the_file() {
     assert!(!backup(&paths).exists());
 }
 
-/// Another handle has the file for read and delete, not write. A
-/// `GENERIC_WRITE` open fails. The sibling rename still replaces it.
+/// Another handle has the file for read and delete, not write. The write
+/// open fails with a sharing violation. The editor's rename still replaces it.
 #[cfg(windows)]
 #[test]
 fn a_share_delete_handle_blocks_the_write_open_but_not_the_replace() {

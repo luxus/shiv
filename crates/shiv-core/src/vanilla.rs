@@ -126,10 +126,21 @@ pub fn restore(paths: &GamePaths) -> io::Result<()> {
 
 /// Replace `path` through a temp file so a crash never leaves it half-written.
 pub(crate) fn write_replace(path: &Path, text: &str) -> io::Result<()> {
+    let permissions = fs::metadata(path).ok().map(|meta| meta.permissions());
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".shiv-tmp");
     let tmp = PathBuf::from(tmp);
-    fs::write(&tmp, text)?;
+    let written = (|| -> io::Result<()> {
+        fs::write(&tmp, text)?;
+        if let Some(permissions) = permissions {
+            fs::set_permissions(&tmp, permissions)?;
+        }
+        Ok(())
+    })();
+    if let Err(error) = written {
+        let _ = fs::remove_file(&tmp);
+        return Err(error);
+    }
     fs::rename(&tmp, path).inspect_err(|_| {
         let _ = fs::remove_file(&tmp);
     })
@@ -178,6 +189,17 @@ mod tests {
             "NEW FROM STEAM"
         );
         assert!(!is_active(&paths));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn enable_keeps_the_file_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_dir, paths) = setup(GI);
+        fs::set_permissions(&paths.gameinfo, fs::Permissions::from_mode(0o640)).unwrap();
+        enable(&paths).unwrap();
+        let mode = fs::metadata(&paths.gameinfo).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o640);
     }
 
     #[test]

@@ -602,12 +602,7 @@ fn parse_options() -> ParseOptions {
 
 /// A symlinked file is read and written through to its target.
 fn resolve(path: &Path) -> Result<PathBuf, PerfError> {
-    match fs::symlink_metadata(path) {
-        Ok(m) if m.file_type().is_symlink() => {
-            fs::canonicalize(path).map_err(io_err("resolve", path))
-        }
-        _ => Ok(path.to_path_buf()),
-    }
+    crate::fs_util::resolve_file(path).map_err(io_err("resolve", path))
 }
 
 fn read_text(path: &Path) -> Result<String, PerfError> {
@@ -682,6 +677,9 @@ pub fn read_current(paths: &GamePaths) -> Result<Vec<ConfigEntry>, PerfError> {
 /// [`PerfError::Entry`] when a requested path cannot be written as asked;
 /// [`PerfError::Io`] when the backup or replacement fails.
 pub fn apply(paths: &GamePaths, entries: &[ConfigEntry]) -> Result<(), PerfError> {
+    // Install's mount writes the same file. One lock so the two replacements
+    // cannot read a stale copy and rename over each other.
+    let _guard = gameinfo_edit_guard();
     if crate::vanilla::is_active(paths) {
         return Err(PerfError::VanillaActive);
     }
@@ -698,39 +696,30 @@ pub fn apply(paths: &GamePaths, entries: &[ConfigEntry]) -> Result<(), PerfError
             io_err("open", &path)(error)
         });
     }
-    let meta = fs::metadata(&path).map_err(io_err("read", &path))?;
-    let original = sibling(&path, ORIGINAL_SUFFIX);
-    let written = load_gameinfo_record(&paths.addons).map(|r| r.stamp);
-    let state = classify_gameinfo(&text, &edited, written);
-    if !original.exists() || state == GameinfoState::Reset {
-        write_atomic(&original, text.as_bytes(), Some(meta.permissions()))?;
-    }
-    write_atomic(
-        &sibling(&path, BACKUP_SUFFIX),
-        text.as_bytes(),
-        Some(meta.permissions()),
-    )?;
-    write_atomic(&path, edited.as_bytes(), Some(meta.permissions()))?;
+    let permissions = write_gameinfo_backups(&paths.addons, &path, &text, &edited)
+        .map_err(io_err("replace", &path))?;
+    write_atomic(&path, edited.as_bytes(), Some(permissions.clone()))?;
     if let Err(err) = store_gameinfo_record(&paths.addons, &edited, &edited) {
-        let _ = write_atomic(&path, text.as_bytes(), Some(meta.permissions()));
+        let _ = write_atomic(&path, text.as_bytes(), Some(permissions));
         return Err(err);
     }
     Ok(())
 }
 
 /// Why `path` cannot be replaced the way [`apply`] writes it, or `None` when
-/// the replace can proceed.
+/// the replace can proceed. This does not write.
 ///
-/// `FILE_ATTRIBUTE_READONLY` (and a Unix mode with no write bits) makes that
-/// replace return access denied. The Windows runner confirmed `MoveFileEx`
-/// does not replace such a file, so the attribute is reported and left set.
+/// `FILE_ATTRIBUTE_READONLY` (and a Unix mode with no write bits) makes
+/// `MoveFileEx` return access denied. The Windows runner confirmed that, so
+/// the attribute is reported and left set. The editor does not clear it.
 ///
-/// A `GENERIC_WRITE` open can still fail when the attribute is clear. Another
-/// handle, such as Steam or the game, may have the file open with
-/// `FILE_SHARE_READ | FILE_SHARE_DELETE` and without `FILE_SHARE_WRITE`.
-/// `CreateFile` then fails, and the sibling rename the editor uses succeeds.
-/// That is not a read-only file. When the open fails and the attribute is
-/// clear, this tries that same replace with the bytes already on disk.
+/// A write open can still fail while the attribute is clear. Another handle
+/// opened with `FILE_SHARE_READ | FILE_SHARE_DELETE` and without
+/// `FILE_SHARE_WRITE` makes `CreateFile` return `ERROR_SHARING_VIOLATION`
+/// (32). The sibling rename still replaces that file, so this is not a
+/// read-only file. Any other open error is returned as-is: an access check
+/// must not rename a file it was not allowed to write, which would replace
+/// its security descriptor with one owned by this process.
 pub(crate) fn edit_error(path: &Path) -> Option<io::Error> {
     let meta = match fs::metadata(path) {
         Ok(meta) => meta,
@@ -739,17 +728,64 @@ pub(crate) fn edit_error(path: &Path) -> Option<io::Error> {
     if meta.permissions().readonly() {
         return Some(io::Error::new(io::ErrorKind::PermissionDenied, "read-only"));
     }
-    if fs::OpenOptions::new().append(true).open(path).is_ok() {
-        return None;
+    match fs::OpenOptions::new().append(true).open(path) {
+        Ok(_) => None,
+        Err(error) if sharing_violation(&error) => None,
+        Err(error) => Some(error),
     }
-    replace_with_same_bytes(path).err()
 }
 
-/// The editor's replace, writing the bytes already in `path`.
-fn replace_with_same_bytes(path: &Path) -> io::Result<()> {
-    let meta = fs::metadata(path)?;
-    let bytes = fs::read(path)?;
-    crate::fs_util::write_atomic_with_permissions(path, &bytes, Some(meta.permissions()))
+/// `ERROR_SHARING_VIOLATION` from `winerror.h`. Rust reports it as
+/// `PermissionDenied` as well, which is also what an ACL denial uses, so the
+/// code is the distinction.
+#[cfg(windows)]
+const ERROR_SHARING_VIOLATION: i32 = 32;
+
+#[cfg(windows)]
+fn sharing_violation(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(ERROR_SHARING_VIOLATION)
+}
+
+#[cfg(not(windows))]
+fn sharing_violation(_error: &io::Error) -> bool {
+    false
+}
+
+/// Held across every replacement of `gameinfo.gi` in this process.
+pub(crate) fn gameinfo_edit_guard() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    match LOCK.lock() {
+        Ok(guard) => guard,
+        Err(poison) => poison.into_inner(),
+    }
+}
+
+/// `gameinfo.gi.bak`, and `gameinfo.gi.shiv-orig` the first time and again
+/// when the file on disk is a [`GameinfoState::Reset`]. The returned
+/// permissions are the file's, for the replacement that follows.
+pub(crate) fn write_gameinfo_backups(
+    addons: &Path,
+    gameinfo: &Path,
+    current: &str,
+    edited: &str,
+) -> io::Result<fs::Permissions> {
+    let permissions = fs::metadata(gameinfo)?.permissions();
+    let written = load_gameinfo_record(addons).map(|record| record.stamp);
+    let state = classify_gameinfo(current, edited, written);
+    let original = sibling(gameinfo, ORIGINAL_SUFFIX);
+    if !original.exists() || state == GameinfoState::Reset {
+        crate::fs_util::write_atomic_with_permissions(
+            &original,
+            current.as_bytes(),
+            Some(permissions.clone()),
+        )?;
+    }
+    crate::fs_util::write_atomic_with_permissions(
+        &sibling(gameinfo, BACKUP_SUFFIX),
+        current.as_bytes(),
+        Some(permissions.clone()),
+    )?;
+    Ok(permissions)
 }
 
 fn sibling(path: &Path, suffix: &str) -> PathBuf {

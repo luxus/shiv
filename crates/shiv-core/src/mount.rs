@@ -11,7 +11,6 @@
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
 
 use kv_parser::{ParseOptions, SourceDocument, SourceKind, line_start};
 
@@ -110,43 +109,33 @@ pub fn fix_addons_mount(paths: &GamePaths) -> io::Result<bool> {
             "mods are turned off for a vanilla session; close the game first",
         ));
     }
-    let text = fs::read_to_string(&paths.gameinfo)?;
+    let _guard = crate::perf::gameinfo_edit_guard();
+    // `is_active` looks beside the path the game uses. The write follows a
+    // symlink so the link itself is not replaced by a regular file.
+    let path = crate::fs_util::resolve_file(&paths.gameinfo)?;
+    let text = fs::read_to_string(&path)?;
     let Some(fixed) = with_addons_mount(&text)? else {
         return Ok(false);
     };
-    // Same files Performance writes before an edit: the first original, and
-    // the text from just before this change.
-    backup_before_edit(&paths.gameinfo, &text)?;
-    vanilla::write_replace(&paths.gameinfo, &fixed)?;
-    Ok(true)
-}
-
-fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(suffix);
-    path.with_file_name(name)
-}
-
-fn backup_before_edit(path: &Path, text: &str) -> io::Result<()> {
-    let permissions = fs::metadata(path)?.permissions();
-    let original = with_suffix(path, ".shiv-orig");
-    if !original.exists() {
-        crate::fs_util::write_atomic_with_permissions(
-            &original,
-            text.as_bytes(),
-            Some(permissions.clone()),
-        )?;
+    if let Some(error) = crate::perf::edit_error(&path) {
+        return Err(error);
     }
-    crate::fs_util::write_atomic_with_permissions(
-        &with_suffix(path, ".bak"),
-        text.as_bytes(),
-        Some(permissions),
-    )
+    let permissions = crate::perf::write_gameinfo_backups(&paths.addons, &path, &text, &fixed)?;
+    crate::fs_util::write_atomic_with_permissions(&path, fixed.as_bytes(), Some(permissions))?;
+    Ok(true)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
+
     use super::*;
+
+    fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+        let mut name = path.file_name().unwrap_or_default().to_os_string();
+        name.push(suffix);
+        path.with_file_name(name)
+    }
 
     const STOCK: &str = "\"GameInfo\"\r\n{\r\n\tFileSystem\r\n\t{\r\n\t\tSearchPaths\r\n\t\t{\r\n\t\t\tGame_LowViolence\tcitadel_lv\r\n\r\n\t\t\tGame\t\t\t\tcitadel\r\n\t\t\tGame\t\t\t\tcore\r\n\t\t}\r\n\t}\r\n}\r\n";
 
@@ -215,5 +204,91 @@ mod tests {
         fs::write(vanilla::backup_path(&paths), "x").unwrap();
         assert!(fix_addons_mount(&paths).is_err());
         assert_eq!(fs::read_to_string(&paths.gameinfo).unwrap(), STOCK);
+    }
+
+    #[test]
+    fn a_steam_reset_refreshes_the_original_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = GamePaths::from_root(dir.path().to_path_buf());
+        fs::create_dir_all(paths.gameinfo.parent().unwrap()).unwrap();
+        fs::write(&paths.gameinfo, STOCK).unwrap();
+        fs::write(with_suffix(&paths.gameinfo, ".shiv-orig"), "OLD").unwrap();
+        assert!(fix_addons_mount(&paths).unwrap());
+        assert_eq!(
+            fs::read_to_string(with_suffix(&paths.gameinfo, ".shiv-orig")).unwrap(),
+            STOCK
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_is_edited_at_its_target_and_keeps_its_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let paths = GamePaths::from_root(dir.path().to_path_buf());
+        fs::create_dir_all(paths.gameinfo.parent().unwrap()).unwrap();
+        let real = dir.path().join("real-gameinfo.gi");
+        fs::write(&real, STOCK).unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o640)).unwrap();
+        std::os::unix::fs::symlink(&real, &paths.gameinfo).unwrap();
+        assert!(fix_addons_mount(&paths).unwrap());
+        assert!(
+            fs::symlink_metadata(&paths.gameinfo)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(
+            fs::read_to_string(&real)
+                .unwrap()
+                .contains("citadel/addons")
+        );
+        assert_eq!(
+            fs::metadata(&real).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        assert_eq!(
+            fs::read_to_string(with_suffix(&real, ".shiv-orig")).unwrap(),
+            STOCK
+        );
+        assert!(!with_suffix(&paths.gameinfo, ".bak").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_mode_without_write_bits_is_refused_and_left_unchanged() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let paths = GamePaths::from_root(dir.path().to_path_buf());
+        fs::create_dir_all(paths.gameinfo.parent().unwrap()).unwrap();
+        fs::write(&paths.gameinfo, STOCK).unwrap();
+        fs::set_permissions(&paths.gameinfo, fs::Permissions::from_mode(0o444)).unwrap();
+        let err = fix_addons_mount(&paths).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(fs::read_to_string(&paths.gameinfo).unwrap(), STOCK);
+        assert!(!with_suffix(&paths.gameinfo, ".bak").exists());
+        assert!(!with_suffix(&paths.gameinfo, ".shiv-orig").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_readonly_attribute_is_refused_and_left_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = GamePaths::from_root(dir.path().to_path_buf());
+        fs::create_dir_all(paths.gameinfo.parent().unwrap()).unwrap();
+        fs::write(&paths.gameinfo, STOCK).unwrap();
+        let mut perms = fs::metadata(&paths.gameinfo).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&paths.gameinfo, perms).unwrap();
+        let err = fix_addons_mount(&paths).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(fs::read_to_string(&paths.gameinfo).unwrap(), STOCK);
+        assert!(
+            fs::metadata(&paths.gameinfo)
+                .unwrap()
+                .permissions()
+                .readonly()
+        );
+        assert!(!with_suffix(&paths.gameinfo, ".bak").exists());
     }
 }

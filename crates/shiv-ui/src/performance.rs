@@ -771,6 +771,29 @@ fn entry_path(name: &str) -> Vec<String> {
     vec![CONVARS.into(), name.into()]
 }
 
+/// Pending keys that still equal `preset`. A later edit of the same key does
+/// not, so a lock can drop the preset without dropping that edit.
+fn preset_keys_to_drop(
+    pending: &BTreeMap<String, ConfigEntry>,
+    preset: &[ConfigEntry],
+) -> Vec<String> {
+    preset
+        .iter()
+        .filter_map(|entry| {
+            let name = entry.path.get(1)?;
+            let key = name.to_ascii_lowercase();
+            pending
+                .get(&key)
+                .is_some_and(|staged| match (&staged.value, &entry.value) {
+                    (Some(staged), Some(preset)) => perf::values_equal(staged, preset),
+                    (None, None) => true,
+                    _ => false,
+                })
+                .then_some(key)
+        })
+        .collect()
+}
+
 /// Whether two convar paths name the same setting, ignoring case.
 fn paths_equal(a: &[String], b: &[String]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.eq_ignore_ascii_case(y))
@@ -1377,6 +1400,9 @@ impl Perf {
             }
         }
         *self.pack_installed.borrow_mut() = packs;
+        if complock_on {
+            self.drop_locked_preset();
+        }
         self.prune_pending();
         self.publish_changes();
         if !self.on_screen.get() {
@@ -2184,6 +2210,29 @@ impl Perf {
         }
     }
 
+    /// A staged preset must not survive the lock. Keys the user changed
+    /// after staging differ from the preset and stay.
+    fn drop_locked_preset(&self) {
+        let tier = self.weak.upgrade().and_then(|app| {
+            let index = app.global::<PerfState>().get_active_tier();
+            usize::try_from(index)
+                .ok()
+                .and_then(|i| Tier::ALL.get(i).copied())
+        });
+        let Some(tier) = tier else {
+            return;
+        };
+        if let Some(catalog) = self.catalog() {
+            let preset = catalog.preset(tier);
+            let drop_keys = preset_keys_to_drop(&self.pending.borrow(), &preset);
+            let mut pending = self.pending.borrow_mut();
+            for key in drop_keys {
+                pending.remove(&key);
+            }
+        }
+        self.with_state(|s| s.set_active_tier(-1));
+    }
+
     /// Drop pending changes the file now already has.
     fn prune_pending(&self) {
         let staged: Vec<(String, ConfigEntry)> = self
@@ -2729,9 +2778,9 @@ impl Perf {
                         self.pack_installed
                             .borrow_mut()
                             .insert(id.to_owned(), revision);
-                        if Self::row_id_of_mod(id) == "hpbars" {
-                            self.reload_file();
-                        }
+                        // Any enabled CompLock pak locks presets, and this
+                        // screen stays mounted across both views.
+                        self.reload_file();
                         crate::installed::reload();
                         crate::launch::refresh();
                         if !done.note.is_empty() {
@@ -3206,6 +3255,30 @@ mod tests {
         );
         assert_eq!(catalog.version(), "2026.11.07-1");
         assert_eq!(cache.load().expect("kept").0.as_deref(), Some("\"e1\""));
+    }
+
+    #[test]
+    fn a_lock_drops_preset_values_and_keeps_later_edits() {
+        let mut pending = BTreeMap::new();
+        pending.insert("fps_max".into(), entry("fps_max", "1"));
+        pending.insert("r_ssao".into(), entry("r_ssao", "0"));
+        pending.insert("volume".into(), entry("volume", "0.4"));
+        let preset = vec![
+            entry("fps_max", "1"),
+            entry("r_ssao", "1"),
+            entry("volume", "0.40"),
+        ];
+        assert_eq!(
+            preset_keys_to_drop(&pending, &preset),
+            vec!["fps_max".to_string(), "volume".to_string()]
+        );
+    }
+
+    fn entry(name: &str, value: &str) -> ConfigEntry {
+        ConfigEntry {
+            path: entry_path(name),
+            value: Some(value.into()),
+        }
     }
 
     #[test]

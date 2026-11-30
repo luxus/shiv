@@ -1,6 +1,6 @@
 use std::fs::{self, File};
 use std::io::{self, Write};
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -42,6 +42,16 @@ pub(crate) fn write_atomic_with_permissions(
         return Err(e);
     }
     Ok(())
+}
+
+/// The file a symlink points at. A path that is not a symlink is returned
+/// unchanged, so a later rename replaces that file and not the link.
+pub(crate) fn resolve_file(path: &Path) -> io::Result<PathBuf> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => fs::canonicalize(path),
+        Ok(_) => Ok(path.to_path_buf()),
+        Err(error) => Err(error),
+    }
 }
 
 /// True when `name` is a single safe path component (no separators, `..`,
