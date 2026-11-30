@@ -629,7 +629,7 @@ mod tests {
             (Screen::Installed, "Installed"),
             (Screen::Crosshair, "Crosshair"),
             (Screen::Complock, "CompLock"),
-            (Screen::Performance, "Performance"),
+            (Screen::Performance, "Gameinfo.gi"),
             (Screen::Repair, "Repair"),
             (Screen::Profiles, "Profiles"),
             (Screen::Activity, "Activity"),
@@ -1366,9 +1366,13 @@ mod tests {
         };
         ldeps.can_detect = true;
         launch::attach_with(&app, ldeps);
+        let mut saved = AppSettings::default();
+        if std::env::var_os("SHIV_SNAPSHOT_TOP").is_some() {
+            saved.nav_layout = shiv_core::settings::NavLayout::TopBar;
+        }
         settings::attach_with(
             &app,
-            AppSettings::default(),
+            saved,
             settings::Deps {
                 settings_path: Some(temp.path().join("settings.json")),
                 discover_accounts: Arc::new(|| {
@@ -1395,13 +1399,55 @@ mod tests {
                 SharedString::from("Comp"),
             ]))));
         app.global::<ProfilesState>().set_active_index(0);
+        let (width, height) = std::env::var("SHIV_SNAPSHOT_SIZE")
+            .ok()
+            .and_then(|raw| {
+                let (w, h) = raw.split_once('x')?;
+                Some((w.parse::<f32>().ok()?, h.parse::<f32>().ok()?))
+            })
+            .unwrap_or((1120.0, 760.0));
         app.window()
-            .set_size(slint::LogicalSize::new(1120.0, 760.0));
+            .set_size(slint::LogicalSize::new(width, height));
         app.show().expect("show");
         assert!(run_until(&app, Duration::from_secs(10), |a| {
             a.global::<SettingsState>().get_tracker_ready()
                 && a.global::<BrowseState>().get_load_state() == LoadState::Ready
         }));
+        if std::env::var_os("SHIV_SNAPSHOT_GAMEINFO").is_some() {
+            let tiers = Rc::new(VecModel::from(vec![
+                PerfTier {
+                    label: "Pretty".into(),
+                    name: "Pretty".into(),
+                    blurb: String::new().into(),
+                    available: true,
+                },
+                PerfTier {
+                    label: "Balanced".into(),
+                    name: "Balanced".into(),
+                    blurb: String::new().into(),
+                    available: true,
+                },
+                PerfTier {
+                    label: "Sweaty".into(),
+                    name: "Sweaty".into(),
+                    blurb: String::new().into(),
+                    available: true,
+                },
+                PerfTier {
+                    label: "Potato".into(),
+                    name: "Potato".into(),
+                    blurb: String::new().into(),
+                    available: true,
+                },
+            ]));
+            let perf = app.global::<PerfState>();
+            perf.set_load_state(LoadState::Ready);
+            perf.set_presets_locked(true);
+            perf.set_tiers(ModelRc::from(tiers));
+            perf.set_status("Catalog preview · CompLock mods are enabled".into());
+            perf.set_list_note("Individual settings stay editable.".into());
+            app.set_screen(Screen::Performance);
+        }
         run_until(&app, Duration::from_millis(250), |_| false);
         let shot = app.window().take_snapshot().expect("snapshot");
         image::RgbaImage::from_raw(shot.width(), shot.height(), shot.as_bytes().to_vec())
@@ -2314,7 +2360,7 @@ mod tests {
             (bottom - footer.absolute_position().y).abs() < 1.0,
             "reaches the footer: {bottom}"
         );
-        click(&app, "Performance");
+        click(&app, "Gameinfo.gi");
         assert_eq!(app.get_screen(), Screen::Performance);
         assert_eq!(
             ElementHandle::find_by_element_id(&app, "PerfShell::complock-options").count(),
@@ -2342,7 +2388,7 @@ mod tests {
         assert_eq!(state.get_rows().row_count(), 1);
         click(&app, "CompLock");
         assert_eq!(app.get_screen(), Screen::Complock);
-        click(&app, "Performance");
+        click(&app, "Gameinfo.gi");
         assert_eq!(app.get_screen(), Screen::Performance);
         assert_eq!(state.get_search_query().as_str(), "fps");
         assert_eq!(state.get_rows().row_count(), 1);
@@ -2902,7 +2948,7 @@ mod tests {
 
         // Installing a CompLock option while a Performance preset is staged
         // auto-switches the config profile to CompLock and shows the compatibility notice.
-        pointer_click(&app, &nav("Performance"));
+        pointer_click(&app, &nav("Gameinfo.gi"));
         assert_eq!(app.get_screen(), Screen::Performance);
         click(&app, "Balanced preset");
         assert_eq!(state.get_active_tier(), 1);
@@ -3727,6 +3773,27 @@ mod tests {
         assert!(!state.get_running() && !state.get_waiting());
         assert_eq!(launches.load(Ordering::SeqCst), 7);
 
+        // A missing addons mount opens the warning. Fixing it (0 problems)
+        // closes that dialog; Launch anyway does not stay up over a clean file.
+        // Launch itself re-checks: a recent clean nav refresh would not.
+        fail.store(false, Ordering::SeqCst);
+        game.store(false, Ordering::SeqCst);
+        std::fs::write(
+            &paths.gameinfo,
+            "\"GameInfo\"\n{\n\tFileSystem\n\t{\n\t\tSearchPaths\n\t\t{\n\t\t\tGame\tcitadel\n\t\t}\n\t}\n}\n",
+        )
+        .expect("stock gameinfo");
+        click(&app, "Launch");
+        assert!(run_until(&app, Duration::from_secs(20), |a| {
+            let s = a.global::<LaunchState>();
+            !s.get_busy() && s.get_dialog_open() && s.get_can_fix_mount()
+        }));
+        click(&app, "Fix mount");
+        assert!(run_until(&app, Duration::from_secs(20), |a| {
+            let s = a.global::<LaunchState>();
+            !s.get_busy() && !s.get_dialog_open() && s.get_findings().row_count() == 0
+        }));
+
         // Where the game process cannot be detected (no process scanning):
         // the request is sent and that is all the status claims; no waiting,
         // no timeout, and the process check is never consulted.
@@ -3763,9 +3830,13 @@ mod tests {
         assert_eq!(s2.get_status_text().as_str(), launch::SENT_TEXT);
         assert!(!s2.get_status_error() && !s2.get_waiting() && !s2.get_running());
         assert_eq!(sent.load(Ordering::SeqCst), 1);
-        // Past the timeout nothing changes: no "could not confirm".
+        // Still there after a moment, then the note dismisses itself.
+        // It must not turn into "could not confirm".
         run_until(&app2, Duration::from_millis(400), |_| false);
         assert_eq!(s2.get_status_text().as_str(), launch::SENT_TEXT);
+        assert!(run_until(&app2, Duration::from_secs(6), |a| {
+            a.global::<LaunchState>().get_status_text().is_empty()
+        }));
         // Launch stays available.
         s2.invoke_launch();
         let again = sent.clone();
@@ -6719,7 +6790,7 @@ mod tests {
         assert!(button_named(&app, "Deadlock Labs").is_none());
 
         // Sidebar section switches independently hide Crosshair, CompLock, and Performance.
-        for label in ["Crosshair", "CompLock", "Performance"] {
+        for label in ["Crosshair", "CompLock", "Gameinfo.gi"] {
             assert!(tab_named(&app, label).is_some(), "{label} initially shown");
             scroll_switch(label).invoke_accessible_default_action();
             run_until(&app, Duration::from_millis(50), |_| false);
@@ -6729,14 +6800,14 @@ mod tests {
             );
         }
         // Re-enable Performance and pick it as the startup section.
-        scroll_switch("Performance").invoke_accessible_default_action();
+        scroll_switch("Gameinfo.gi").invoke_accessible_default_action();
         run_until(&app, Duration::from_millis(50), |_| false);
-        assert!(tab_named(&app, "Performance").is_some());
+        assert!(tab_named(&app, "Gameinfo.gi").is_some());
 
         let perf_pos = st
             .get_startup_options()
             .iter()
-            .position(|o| o.as_str() == "Performance")
+            .position(|o| o.as_str() == "Gameinfo.gi")
             .expect("Performance in startup options");
         st.invoke_select_startup(perf_pos as i32);
 
@@ -6827,7 +6898,7 @@ mod tests {
         scroll_switch("Show NSFW mods by default").invoke_accessible_default_action();
 
         // Hiding the chosen startup section falls back to Browse.
-        scroll_switch("Performance").invoke_accessible_default_action();
+        scroll_switch("Gameinfo.gi").invoke_accessible_default_action();
         let check_fallback = settings_path.clone();
         assert!(run_until(&app, Duration::from_secs(5), move |_| {
             let loaded = core_settings::load_from(&check_fallback);
