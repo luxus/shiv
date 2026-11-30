@@ -327,27 +327,56 @@ fn writable_gameinfo_is_left_untouched() {
 
 #[cfg(windows)]
 #[test]
-fn the_readonly_attribute_does_not_make_a_replaceable_gameinfo_unwritable() {
+fn the_readonly_attribute_is_reported_and_left_unchanged() {
     let game = Game::new();
     let mut perms = fs::metadata(&game.paths.gameinfo).unwrap().permissions();
     perms.set_readonly(true);
     fs::set_permissions(&game.paths.gameinfo, perms).unwrap();
     let bytes = fs::read(&game.paths.gameinfo).unwrap();
-    // The old probe: GENERIC_WRITE is denied when the attribute is set.
-    if fs::OpenOptions::new()
-        .write(true)
+    let findings = game.check();
+    assert!(
+        kinds(&findings).contains(&FindingKind::GameinfoUnwritable),
+        "{findings:#?}"
+    );
+    assert_eq!(fs::read(&game.paths.gameinfo).unwrap(), bytes);
+    assert!(
+        fs::metadata(&game.paths.gameinfo)
+            .unwrap()
+            .permissions()
+            .readonly()
+    );
+}
+
+/// A handle that shares delete but not write makes `OpenOptions::write` fail.
+/// The editor's rename still replaces the file, so that is not a finding.
+#[cfg(windows)]
+#[test]
+fn a_share_delete_handle_is_not_a_read_only_gameinfo() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 0x0000_0001;
+    const FILE_SHARE_DELETE: u32 = 0x0000_0004;
+    let game = Game::new();
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
         .open(&game.paths.gameinfo)
-        .is_ok()
-    {
-        eprintln!("skipped: the read-only attribute did not deny GENERIC_WRITE");
-        return;
-    }
+        .unwrap();
+    assert!(
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&game.paths.gameinfo)
+            .is_err()
+    );
     let findings = game.check();
     assert!(
         !kinds(&findings).contains(&FindingKind::GameinfoUnwritable),
-        "rename can replace this file, so it is not read-only: {findings:#?}"
+        "{findings:#?}"
     );
-    assert_eq!(fs::read(&game.paths.gameinfo).unwrap(), bytes);
+    assert_eq!(
+        fs::read(&game.paths.gameinfo).unwrap(),
+        GAMEINFO_OK.as_bytes()
+    );
+    drop(held);
 }
 
 /// A header claiming a 4 GiB directory on a tiny file is reported as

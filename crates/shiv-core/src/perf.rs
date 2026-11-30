@@ -718,94 +718,38 @@ pub fn apply(paths: &GamePaths, entries: &[ConfigEntry]) -> Result<(), PerfError
     Ok(())
 }
 
-/// Whether the read-only attribute or a denied append open should block an edit
-/// that has not been confirmed replaceable.
-///
-/// `confirmed_replaceable` is a probe that matches [`std::fs::rename`], which
-/// is how Shiv writes `gameinfo.gi`. On Windows that rename replaces a
-/// `FILE_ATTRIBUTE_READONLY` file (`std` retries with
-/// `FILE_RENAME_FLAG_REPLACE_IF_EXISTS`), while `OpenOptions::write(true)`
-/// asks for `GENERIC_WRITE` and fails. Treating that failure as read-only
-/// warned even though the edit was written.
-#[must_use]
-pub(crate) const fn edit_blocked(
-    readonly_attribute: bool,
-    append_denied: bool,
-    confirmed_replaceable: bool,
-) -> bool {
-    (readonly_attribute || append_denied) && !confirmed_replaceable
-}
-
 /// Why `path` cannot be replaced the way [`apply`] writes it, or `None` when
 /// the replace can proceed.
+///
+/// `FILE_ATTRIBUTE_READONLY` (and a Unix mode with no write bits) makes that
+/// replace return access denied. The Windows runner confirmed `MoveFileEx`
+/// does not replace such a file, so the attribute is reported and left set.
+///
+/// A `GENERIC_WRITE` open can still fail when the attribute is clear. Another
+/// handle, such as Steam or the game, may have the file open with
+/// `FILE_SHARE_READ | FILE_SHARE_DELETE` and without `FILE_SHARE_WRITE`.
+/// `CreateFile` then fails, and the sibling rename the editor uses succeeds.
+/// That is not a read-only file. When the open fails and the attribute is
+/// clear, this tries that same replace with the bytes already on disk.
 pub(crate) fn edit_error(path: &Path) -> Option<io::Error> {
     let meta = match fs::metadata(path) {
         Ok(meta) => meta,
         Err(error) => return Some(error),
     };
-    let readonly = meta.permissions().readonly();
-    let append_error = fs::OpenOptions::new().append(true).open(path).err();
-    let append_denied = append_error.is_some();
-    let confirmed = if edit_blocked(readonly, append_denied, false) {
-        replace_confirmed(path)
-    } else {
-        false
-    };
-    if edit_blocked(readonly, append_denied, confirmed) {
-        Some(
-            append_error
-                .unwrap_or_else(|| io::Error::new(io::ErrorKind::PermissionDenied, "read-only")),
-        )
-    } else {
-        None
+    if meta.permissions().readonly() {
+        return Some(io::Error::new(io::ErrorKind::PermissionDenied, "read-only"));
     }
+    if fs::OpenOptions::new().append(true).open(path).is_ok() {
+        return None;
+    }
+    replace_with_same_bytes(path).err()
 }
 
-/// Unix rename honors a missing write bit, so a failed append is final.
-#[cfg(not(windows))]
-fn replace_confirmed(_path: &Path) -> bool {
-    false
-}
-
-/// Windows `fs::rename` replaces a read-only file when the directory accepts a
-/// new file and the destination can be opened for delete. That is the access
-/// the standard library uses after `MoveFileEx` returns access denied.
-#[cfg(windows)]
-fn replace_confirmed(path: &Path) -> bool {
-    use std::os::windows::fs::OpenOptionsExt;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    // DELETE. Rust's rename fallback opens the destination with this and no
-    // write bits, which FILE_ATTRIBUTE_READONLY does not block.
-    const DELETE_ACCESS: u32 = 0x0001_0000;
-    static PROBE_SEQ: AtomicU64 = AtomicU64::new(0);
-
-    let Some(parent) = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    else {
-        return false;
-    };
-    let probe = parent.join(format!(
-        ".shiv-replace-probe-{}-{}",
-        std::process::id(),
-        PROBE_SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
-    let created = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&probe);
-    if created.is_err() {
-        return false;
-    }
-    drop(created);
-    if fs::remove_file(&probe).is_err() {
-        return false;
-    }
-    fs::OpenOptions::new()
-        .access_mode(DELETE_ACCESS)
-        .open(path)
-        .is_ok()
+/// The editor's replace, writing the bytes already in `path`.
+fn replace_with_same_bytes(path: &Path) -> io::Result<()> {
+    let meta = fs::metadata(path)?;
+    let bytes = fs::read(path)?;
+    crate::fs_util::write_atomic_with_permissions(path, &bytes, Some(meta.permissions()))
 }
 
 fn sibling(path: &Path, suffix: &str) -> PathBuf {
@@ -1462,21 +1406,4 @@ fn verify(
         }
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod edit_probe_tests {
-    use super::edit_blocked;
-
-    #[test]
-    fn a_replaceable_file_is_not_blocked_by_the_read_only_bit_or_a_failed_append() {
-        assert!(edit_blocked(true, true, false));
-        assert!(edit_blocked(true, false, false));
-        assert!(edit_blocked(false, true, false));
-        // Windows: the attribute is set and append is denied, but rename can
-        // still replace the file. That is the case the old GENERIC_WRITE open
-        // reported as read-only while the edit was written.
-        assert!(!edit_blocked(true, true, true));
-        assert!(!edit_blocked(false, false, false));
-    }
 }

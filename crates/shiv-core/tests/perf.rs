@@ -240,24 +240,50 @@ fn apply_none_comments_key_out() {
 
 #[cfg(windows)]
 #[test]
-fn apply_writes_when_the_readonly_attribute_does_not_block_rename() {
+fn apply_refuses_a_readonly_attribute_without_changing_the_file() {
     let (_d, paths) = fixture(GAMEINFO);
     let mut perms = fs::metadata(&paths.gameinfo).unwrap().permissions();
     perms.set_readonly(true);
     fs::set_permissions(&paths.gameinfo, perms).unwrap();
-    if fs::OpenOptions::new()
-        .write(true)
+    assert!(
+        fs::metadata(&paths.gameinfo)
+            .unwrap()
+            .permissions()
+            .readonly()
+    );
+    let err = perf::apply(&paths, &[entry(&["ConVars", "fps_max"], Some("1"))]).unwrap_err();
+    assert!(matches!(err, PerfError::ReadOnly(_)), "{err:?}");
+    assert_eq!(read(&paths.gameinfo), GAMEINFO);
+    assert!(!backup(&paths).exists());
+}
+
+/// Another handle has the file for read and delete, not write. A
+/// `GENERIC_WRITE` open fails. The sibling rename still replaces it.
+#[cfg(windows)]
+#[test]
+fn a_share_delete_handle_blocks_the_write_open_but_not_the_replace() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 0x0000_0001;
+    const FILE_SHARE_DELETE: u32 = 0x0000_0004;
+    let (_d, paths) = fixture(GAMEINFO);
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
         .open(&paths.gameinfo)
-        .is_ok()
-    {
-        eprintln!("skipped: the read-only attribute did not deny GENERIC_WRITE");
-        return;
-    }
+        .unwrap();
+    assert!(
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&paths.gameinfo)
+            .is_err(),
+        "the old write probe fails while delete is shared and write is not"
+    );
     perf::apply(&paths, &[entry(&["ConVars", "fps_max"], Some("1"))]).unwrap();
     assert!(
         read(&paths.gameinfo).contains("fps_max 1"),
-        "the edit was written"
+        "the replace wrote the edit"
     );
+    drop(held);
 }
 
 #[cfg(unix)]
