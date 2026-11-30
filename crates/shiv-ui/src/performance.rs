@@ -867,6 +867,7 @@ type FileLoad = (
     bool,
     BTreeMap<String, Option<String>>,
     BuilderStatus,
+    bool,
 );
 
 fn load_catalog(deps: &Deps) -> CatalogLoad {
@@ -918,11 +919,12 @@ fn load_file(deps: &Deps) -> FileLoad {
         .map_err(game_error_text)
         .and_then(|paths| perf::read_current(paths).map_err(|e| sentence(&e.to_string())))
         .map(convars_of);
-    let (packs, builders) = located
+    let (packs, builders, complock_on) = located
         .as_ref()
         .map(|paths| {
             let mut packs = BTreeMap::new();
             let mut builders = BuilderStatus::default();
+            let complock_on = complock::any_enabled(&paths.addons);
             for m in shiv_core::sidecar::group(&paths.addons) {
                 if let Some(sc) = m.sidecar.as_ref()
                     && is_pack_id(&sc.mod_id)
@@ -942,10 +944,10 @@ fn load_file(deps: &Deps) -> FileLoad {
                     }
                 }
             }
-            (packs, builders)
+            (packs, builders, complock_on)
         })
         .unwrap_or_default();
-    (current, running, packs, builders)
+    (current, running, packs, builders, complock_on)
 }
 
 /// `Err((text, game_running))`.
@@ -1275,6 +1277,7 @@ impl Perf {
                             false,
                             BTreeMap::new(),
                             BuilderStatus::default(),
+                            false,
                         ),
                     )
                 });
@@ -1291,6 +1294,7 @@ impl Perf {
                     false,
                     BTreeMap::new(),
                     BuilderStatus::default(),
+                    false,
                 ),
             );
         }
@@ -1333,7 +1337,13 @@ impl Perf {
             move || load_file(&deps),
             move |result| {
                 let file = result.unwrap_or_else(|text| {
-                    (Err(text), false, BTreeMap::new(), BuilderStatus::default())
+                    (
+                        Err(text),
+                        false,
+                        BTreeMap::new(),
+                        BuilderStatus::default(),
+                        false,
+                    )
                 });
                 let _ = weak.upgrade_in_event_loop(move |_| {
                     with_perf(|p| {
@@ -1349,11 +1359,12 @@ impl Perf {
         }
     }
 
-    fn file_loaded(&self, (current, running, packs, builders): FileLoad) {
+    fn file_loaded(&self, (current, running, packs, builders, complock_on): FileLoad) {
         self.builders.set(builders);
         self.with_state(|s| {
             s.set_game_running(running);
             s.set_hitsound_detected(builders.hitsound);
+            s.set_presets_locked(complock_on);
         });
         match current {
             Ok(current) => {
@@ -2238,6 +2249,13 @@ impl Perf {
         if self.busy() {
             return;
         }
+        let locked = self
+            .weak
+            .upgrade()
+            .is_some_and(|app| app.global::<PerfState>().get_presets_locked());
+        if locked {
+            return;
+        }
         let Some(tier) = usize::try_from(index).ok().and_then(|i| Tier::ALL.get(i)) else {
             return;
         };
@@ -2908,7 +2926,11 @@ impl Perf {
                 });
                 let packs = self.pack_installed.borrow().clone();
                 let builders = self.builders.get();
-                self.file_loaded((Ok(current), false, packs, builders));
+                let complock_on = self
+                    .weak
+                    .upgrade()
+                    .is_some_and(|app| app.global::<PerfState>().get_presets_locked());
+                self.file_loaded((Ok(current), false, packs, builders, complock_on));
                 crate::launch::refresh();
                 let what = if count == 1 {
                     "1 change".to_string()
@@ -2928,7 +2950,7 @@ impl Perf {
                 );
                 crate::downloads::record(
                     shiv_core::activity::ActivityKind::SettingsApplied,
-                    "Performance settings",
+                    "Gameinfo.gi settings",
                     &format!("Applied {what} to gameinfo.gi"),
                     crate::downloads::ActivityMeta {
                         source: Some("Performance"),
