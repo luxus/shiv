@@ -772,8 +772,12 @@ fn replace_confirmed(_path: &Path) -> bool {
 /// the standard library uses after `MoveFileEx` returns access denied.
 #[cfg(windows)]
 fn replace_confirmed(path: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
     use std::sync::atomic::{AtomicU64, Ordering};
 
+    // DELETE. Rust's rename fallback opens the destination with this and no
+    // write bits, which FILE_ATTRIBUTE_READONLY does not block.
+    const DELETE_ACCESS: u32 = 0x0001_0000;
     static PROBE_SEQ: AtomicU64 = AtomicU64::new(0);
 
     let Some(parent) = path
@@ -798,10 +802,6 @@ fn replace_confirmed(path: &Path) -> bool {
     if fs::remove_file(&probe).is_err() {
         return false;
     }
-    use std::os::windows::fs::OpenOptionsExt;
-    // DELETE. Rust's rename fallback opens the destination with this and no
-    // write bits, which FILE_ATTRIBUTE_READONLY does not block.
-    const DELETE_ACCESS: u32 = 0x0001_0000;
     fs::OpenOptions::new()
         .access_mode(DELETE_ACCESS)
         .open(path)
