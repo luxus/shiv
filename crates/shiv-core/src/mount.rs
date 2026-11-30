@@ -104,12 +104,12 @@ pub fn with_addons_mount(text: &str) -> io::Result<Option<String>> {
 /// (which leaves the mount out on purpose) or the file cannot be parsed;
 /// [`io::Error`] when reading or rewriting `gameinfo.gi` fails.
 pub fn fix_addons_mount(paths: &GamePaths) -> io::Result<bool> {
+    let _guard = crate::perf::lock_gameinfo();
     if vanilla::is_active(paths) {
         return Err(invalid(
             "mods are turned off for a vanilla session; close the game first",
         ));
     }
-    let _guard = crate::perf::gameinfo_edit_guard();
     // `is_active` looks beside the path the game uses. The write follows a
     // symlink so the link itself is not replaced by a regular file.
     let path = crate::fs_util::resolve_file(&paths.gameinfo)?;
@@ -120,7 +120,8 @@ pub fn fix_addons_mount(paths: &GamePaths) -> io::Result<bool> {
     if let Some(error) = crate::perf::edit_error(&path) {
         return Err(error);
     }
-    let permissions = crate::perf::write_gameinfo_backups(&paths.addons, &path, &text, &fixed)?;
+    let permissions = fs::metadata(&path)?.permissions();
+    crate::perf::backup_gameinfo(paths, &path, &text, &fixed, &permissions)?;
     crate::fs_util::write_atomic_with_permissions(&path, fixed.as_bytes(), Some(permissions))?;
     Ok(true)
 }
@@ -177,26 +178,19 @@ mod tests {
         let paths = GamePaths::from_root(dir.path().to_path_buf());
         fs::create_dir_all(paths.gameinfo.parent().unwrap()).unwrap();
         fs::write(&paths.gameinfo, STOCK).unwrap();
+        let bak_path = paths.gameinfo.with_file_name("gameinfo.gi.bak");
+        let orig_path = paths.gameinfo.with_file_name("gameinfo.gi.shiv-orig");
         assert!(fix_addons_mount(&paths).unwrap());
         assert!(!fix_addons_mount(&paths).unwrap());
         let written = fs::read_to_string(&paths.gameinfo).unwrap();
         assert!(written.contains("citadel/addons"));
-        assert_eq!(
-            fs::read_to_string(with_suffix(&paths.gameinfo, ".bak")).unwrap(),
-            STOCK
-        );
-        assert_eq!(
-            fs::read_to_string(with_suffix(&paths.gameinfo, ".shiv-orig")).unwrap(),
-            STOCK
-        );
+        assert_eq!(fs::read_to_string(&bak_path).unwrap(), STOCK);
+        assert_eq!(fs::read_to_string(&orig_path).unwrap(), STOCK);
         // A second fix does not refresh the backup of the already-mounted file.
-        let bak = fs::metadata(with_suffix(&paths.gameinfo, ".bak")).unwrap();
+        let bak = fs::metadata(&bak_path).unwrap();
         assert!(!fix_addons_mount(&paths).unwrap());
         assert_eq!(
-            fs::metadata(with_suffix(&paths.gameinfo, ".bak"))
-                .unwrap()
-                .modified()
-                .unwrap(),
+            fs::metadata(&bak_path).unwrap().modified().unwrap(),
             bak.modified().unwrap()
         );
 
@@ -266,6 +260,10 @@ mod tests {
         let err = fix_addons_mount(&paths).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
         assert_eq!(fs::read_to_string(&paths.gameinfo).unwrap(), STOCK);
+        assert_eq!(
+            fs::metadata(&paths.gameinfo).unwrap().permissions().mode() & 0o777,
+            0o444
+        );
         assert!(!with_suffix(&paths.gameinfo, ".bak").exists());
         assert!(!with_suffix(&paths.gameinfo, ".shiv-orig").exists());
     }
@@ -290,5 +288,45 @@ mod tests {
                 .readonly()
         );
         assert!(!with_suffix(&paths.gameinfo, ".bak").exists());
+        assert!(!with_suffix(&paths.gameinfo, ".shiv-orig").exists());
+    }
+
+    #[test]
+    fn fix_refreshes_original_after_steam_reset_and_perf_apply_keeps_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = GamePaths::from_root(dir.path().to_path_buf());
+        fs::create_dir_all(paths.gameinfo.parent().unwrap()).unwrap();
+        fs::create_dir_all(&paths.addons).unwrap();
+        let build1 = "\"GameInfo\"\r\n{\r\n\tFileSystem\r\n\t{\r\n\t\tSearchPaths\r\n\t\t{\r\n\t\t\tGame\t\t\t\tcitadel\r\n\t\t}\r\n\t}\r\n\tConVars\r\n\t{\r\n\t\tfps_max 400\r\n\t}\r\n}\r\n";
+        let build2 = "\"GameInfo\"\r\n{\r\n\tFileSystem\r\n\t{\r\n\t\tSearchPaths\r\n\t\t{\r\n\t\t\tGame\t\t\t\tcitadel\r\n\t\t}\r\n\t}\r\n\tConVars\r\n\t{\r\n\t\tfps_max 500\r\n\t}\r\n}\r\n";
+        fs::write(&paths.gameinfo, build1).unwrap();
+        assert!(fix_addons_mount(&paths).unwrap());
+        crate::perf::apply(
+            &paths,
+            &[crate::perf::ConfigEntry {
+                path: vec!["ConVars".into(), "fps_max".into()],
+                value: Some("240".into()),
+            }],
+        )
+        .unwrap();
+        let orig = paths.gameinfo.with_file_name("gameinfo.gi.shiv-orig");
+        let bak = paths.gameinfo.with_file_name("gameinfo.gi.bak");
+        assert_eq!(fs::read_to_string(&orig).unwrap(), build1);
+
+        // Simulated Steam update resets gameinfo.gi to build 2 without addons mount.
+        fs::write(&paths.gameinfo, build2).unwrap();
+        assert!(fix_addons_mount(&paths).unwrap());
+        assert_eq!(fs::read_to_string(&orig).unwrap(), build2);
+        assert_eq!(fs::read_to_string(&bak).unwrap(), build2);
+
+        crate::perf::apply(
+            &paths,
+            &[crate::perf::ConfigEntry {
+                path: vec!["ConVars".into(), "fps_max".into()],
+                value: Some("300".into()),
+            }],
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(&orig).unwrap(), build2);
     }
 }

@@ -87,6 +87,7 @@ fn without_mounts(text: &str) -> Option<String> {
 /// The io error from reading or writing `gameinfo` or its backup; a failed
 /// replacement removes the backup again.
 pub fn enable(paths: &GamePaths) -> io::Result<()> {
+    let _guard = crate::perf::lock_gameinfo();
     if is_active(paths) {
         return Ok(());
     }
@@ -111,6 +112,7 @@ pub fn enable(paths: &GamePaths) -> io::Result<()> {
 /// The io error from reading the backup or writing the file back; a missing
 /// backup succeeds.
 pub fn restore(paths: &GamePaths) -> io::Result<()> {
+    let _guard = crate::perf::lock_gameinfo();
     let backup = backup_path(paths);
     let original = match fs::read_to_string(&backup) {
         Ok(t) => t,
@@ -125,7 +127,7 @@ pub fn restore(paths: &GamePaths) -> io::Result<()> {
 }
 
 /// Replace `path` through a temp file so a crash never leaves it half-written.
-pub(crate) fn write_replace(path: &Path, text: &str) -> io::Result<()> {
+fn write_replace(path: &Path, text: &str) -> io::Result<()> {
     let permissions = fs::metadata(path).ok().map(|meta| meta.permissions());
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".shiv-tmp");

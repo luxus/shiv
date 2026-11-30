@@ -150,6 +150,31 @@ fn installing_a_mod_mounts_addons_once_and_keeps_the_original_gameinfo() {
     assert_eq!(fs::read_to_string(&bak).unwrap(), stock);
 }
 
+#[cfg(unix)]
+#[test]
+fn installing_a_mod_preserves_symlinked_gameinfo() {
+    let e = env();
+    let stock = "\"GameInfo\"\r\n{\r\n\tFileSystem\r\n\t{\r\n\t\tSearchPaths\r\n\t\t{\r\n\t\t\tGame\t\t\t\tcitadel\r\n\t\t}\r\n\t}\r\n}\r\n";
+    fs::create_dir_all(e.paths.gameinfo.parent().unwrap()).unwrap();
+    let target = e.paths.root.join("managed-gameinfo.gi");
+    fs::write(&target, stock).unwrap();
+    std::os::unix::fs::symlink(&target, &e.paths.gameinfo).unwrap();
+
+    let a = zip_in(&e, &[("skin.vpk", b"VPKDATA")]);
+    run(&e, &a, "m1").unwrap();
+    assert!(
+        fs::symlink_metadata(&e.paths.gameinfo)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert!(
+        fs::read_to_string(&target)
+            .unwrap()
+            .contains("citadel/addons")
+    );
+}
+
 #[test]
 fn installs_zip_with_one_vpk() {
     let e = env();

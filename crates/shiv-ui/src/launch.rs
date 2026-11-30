@@ -579,8 +579,8 @@ impl Launch {
                 // An empty findings list is the "Ready to launch" copy. A
                 // failed check is not that, so the dialog must not stay up.
                 self.with_state(|s| {
-                    s.set_repair_stale(false);
                     s.set_dialog_open(false);
+                    s.set_repair_stale(false);
                     s.set_can_fix_mount(false);
                     s.set_problems_text("".into());
                     s.set_problems_short("".into());
@@ -729,17 +729,20 @@ impl Launch {
     }
 
     /// The Steam handoff is not a state we keep on screen. One shot, and only
-    /// if that note is still the one showing.
+    /// if no newer launch/check ran since and that note is still showing.
     fn arm_sent_dismiss(&self) {
-        let weak = self.weak.clone();
+        let generation = self.generation.get();
         slint::Timer::single_shot(SENT_DISMISS_AFTER, move || {
-            let Some(app) = weak.upgrade() else {
-                return;
-            };
-            let state = app.global::<LaunchState>();
-            if state.get_status_text() == SENT_TEXT {
-                state.set_status_text("".into());
-            }
+            with_launch(|l| {
+                if l.generation.get() != generation {
+                    return;
+                }
+                l.with_state(|state| {
+                    if state.get_status_text() == SENT_TEXT {
+                        state.set_status_text("".into());
+                    }
+                });
+            });
         });
     }
 }

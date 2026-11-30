@@ -2670,15 +2670,17 @@ mod tests {
             "/../shiv-core/tests/data/complock-soundcap-part.z"
         ))
         .expect("the soundcap fixture");
-        let (running, fetches) = (
+        let (running, fetches, fail_pack_once) = (
             Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicBool::new(false)),
         );
-        let (flag, count, located, served) = (
+        let (flag, count, located, served, fail_pack) = (
             running.clone(),
             fetches.clone(),
             paths.clone(),
             fixture.clone(),
+            fail_pack_once.clone(),
         );
         let app = App::new().expect("app");
         downloads::attach(&app);
@@ -2702,6 +2704,9 @@ mod tests {
                         url.starts_with("https://deadlockconfig.com/dl/"),
                         "the part url resolved on the site: {url}"
                     );
+                    if fail_pack.swap(false, Ordering::SeqCst) {
+                        return Err("simulated download error".into());
+                    }
                     std::fs::write(dest, &served).expect("serve the part");
                     progress(served.len() as u64, Some(served.len() as u64));
                     if cancel.load(Ordering::Relaxed) {
@@ -3020,6 +3025,22 @@ mod tests {
             "the installed bytes are the part's declared VPK"
         );
 
+        // Switching directly from CompLock to Gameinfo.gi after installing a
+        // non-HP-bars CompLock option shows the presets locked and refuses pick_tier.
+        click(&app, "Gameinfo.gi");
+        assert_eq!(app.get_screen(), Screen::Performance);
+        assert!(
+            run_until(&app, Duration::from_secs(20), |a| a
+                .global::<PerfState>()
+                .get_presets_locked()),
+            "direct switch to Gameinfo.gi locks presets"
+        );
+        state.invoke_pick_tier(1);
+        assert_eq!(state.get_active_tier(), -1);
+        click(&app, "CompLock");
+        assert_eq!(app.get_screen(), Screen::Complock);
+        run_until(&app, Duration::from_millis(50), |_| false);
+
         // Kai (t309u): installed and current reads "Installed", not
         // "Update"; Reinstall forces it, with a real click, in place: still
         // one mod, one VPK.
@@ -3235,6 +3256,96 @@ mod tests {
                         && r.current
                 })
         }));
+
+        // Staging a preset before a CompLock mod is enabled, then enabling
+        // CompLock on disk and reloading, discards preset-derived changes and
+        // active-tier while keeping individually edited settings intact.
+        let original = "GameInfo\n{\n\tFileSystem\n\t{\n\t\tSearchPaths\n\t\t{\n\t\t\tGame citadel\n\t\t}\n\t}\n\tConVars\n\t{\n\t\t\"r_ssao\"\t\t\"true\"\n\t\tfps_max 400\n\t}\n}\n";
+        let soundcap_sc = shiv_core::sidecar::read(&paths.addons, "complock-soundcap")
+            .expect("read")
+            .expect("soundcap sidecar");
+        let soundcap_vpk = paths.addons.join(&soundcap_sc.vpks[0]);
+        let soundcap_disabled = paths
+            .addons
+            .join(format!("{}.disabled", soundcap_sc.vpks[0]));
+        std::fs::rename(&soundcap_vpk, &soundcap_disabled).expect("disable soundcap");
+        std::fs::write(&paths.gameinfo, original).expect("reset gameinfo");
+        performance::reload();
+        assert!(run_until(&app, Duration::from_secs(20), |a| {
+            let s = a.global::<PerfState>();
+            !s.get_presets_locked() && s.get_changes().row_count() == 0
+        }));
+        click(&app, "Gameinfo.gi");
+        assert_eq!(app.get_screen(), Screen::Performance);
+        click(&app, "Balanced preset");
+        assert_eq!(state.get_active_tier(), 1);
+        assert!(
+            state
+                .get_changes()
+                .iter()
+                .any(|c| c.name.as_str() == "r_ssao"),
+            "preset staged r_ssao"
+        );
+        state.invoke_search("fps".into());
+        click(&app, "fps_max");
+        state.invoke_set_number(333.0);
+        state.invoke_search("".into());
+        std::fs::rename(&soundcap_disabled, &soundcap_vpk).expect("re-enable soundcap");
+        performance::reload();
+        assert!(run_until(&app, Duration::from_secs(20), |a| {
+            let s = a.global::<PerfState>();
+            s.get_presets_locked() && s.get_active_tier() == -1
+        }));
+        let surviving: Vec<_> = state.get_changes().iter().collect();
+        assert_eq!(surviving.len(), 1, "{surviving:?}");
+        assert_eq!(surviving[0].name.as_str(), "fps_max");
+        assert_eq!(surviving[0].after.as_str(), "333");
+        state.invoke_apply();
+        assert!(run_until(&app, Duration::from_secs(20), |a| !a
+            .global::<PerfState>()
+            .get_busy()));
+        let after_apply = std::fs::read_to_string(&paths.gameinfo).expect("read");
+        assert!(after_apply.contains("fps_max 333"), "{after_apply}");
+        assert!(
+            after_apply.contains("\"r_ssao\"\t\t\"true\""),
+            "discarded preset did not overwrite r_ssao: {after_apply}"
+        );
+
+        // Retrying a failed CompLock install via Downloads also refreshes
+        // presets_locked when switching directly to Gameinfo.gi.
+        std::fs::remove_file(&soundcap_vpk).expect("remove vpk");
+        shiv_core::sidecar::remove(&paths.addons, "complock-soundcap").expect("remove sidecar");
+        performance::reload();
+        assert!(run_until(&app, Duration::from_secs(20), |a| !a
+            .global::<PerfState>()
+            .get_presets_locked()));
+        click(&app, "CompLock");
+        assert_eq!(app.get_screen(), Screen::Complock);
+        fail_pack_once.store(true, Ordering::SeqCst);
+        state.invoke_install_pack("soundcap".into());
+        assert!(run_until(&app, Duration::from_secs(20), |a| {
+            a.global::<crate::DownloadsState>()
+                .get_rows()
+                .iter()
+                .any(|r| r.id.as_str() == "complock-soundcap" && r.phase == DownloadPhase::Failed)
+        }));
+        assert!(!state.get_presets_locked());
+        app.global::<crate::DownloadsState>()
+            .invoke_retry("complock-soundcap".into());
+        assert!(run_until(&app, Duration::from_secs(20), |a| {
+            a.global::<crate::DownloadsState>()
+                .get_rows()
+                .iter()
+                .any(|r| r.id.as_str() == "complock-soundcap" && r.phase == DownloadPhase::Done)
+        }));
+        click(&app, "Gameinfo.gi");
+        assert_eq!(app.get_screen(), Screen::Performance);
+        assert!(
+            run_until(&app, Duration::from_secs(20), |a| a
+                .global::<PerfState>()
+                .get_presets_locked()),
+            "retry_pack locked presets on direct switch"
+        );
     }
 
     fn crosshair_flow() {
@@ -3538,15 +3649,17 @@ mod tests {
 
         let launches = Arc::new(AtomicUsize::new(0));
         let fail = Arc::new(AtomicBool::new(false));
+        let locate_fail = Arc::new(AtomicBool::new(false));
         // The fake game process; a launch starts it while `starts` is set.
         let game = Arc::new(AtomicBool::new(false));
         let starts = Arc::new(AtomicBool::new(true));
         // While set, the launcher blocks like an opener that has not returned.
         let hold = Arc::new(AtomicBool::new(false));
         let opener_stopped = Arc::new(AtomicBool::new(false));
-        let (counter, failing, game_in, starts_in, hold_in, stopped) = (
+        let (counter, failing, locate_failing, game_in, starts_in, hold_in, stopped) = (
             launches.clone(),
             fail.clone(),
+            locate_fail.clone(),
             game.clone(),
             starts.clone(),
             hold.clone(),
@@ -3560,7 +3673,13 @@ mod tests {
         launch::attach_with(
             &app,
             launch::Deps {
-                locate: Arc::new(move || Ok(located.clone())),
+                locate: Arc::new(move || {
+                    if locate_failing.load(Ordering::SeqCst) {
+                        Err(shiv_core::game::GameError::NotFound)
+                    } else {
+                        Ok(located.clone())
+                    }
+                }),
                 check: Arc::new(shiv_core::health::check),
                 launch: Arc::new(move |_, cancel| {
                     if failing.load(Ordering::SeqCst) {
@@ -3793,6 +3912,30 @@ mod tests {
             let s = a.global::<LaunchState>();
             !s.get_busy() && !s.get_dialog_open() && s.get_findings().row_count() == 0
         }));
+
+        // A failing follow-up check while the launch dialog is open closes and
+        // resets the dialog instead of showing "Ready to launch".
+        std::fs::write(
+            &paths.gameinfo,
+            "\"GameInfo\"\n{\n\tFileSystem\n\t{\n\t\tSearchPaths\n\t\t{\n\t\t\tGame\tcitadel\n\t\t}\n\t}\n}\n",
+        )
+        .expect("stock gameinfo");
+        click(&app, "Launch");
+        assert!(run_until(&app, Duration::from_secs(20), |a| {
+            let s = a.global::<LaunchState>();
+            !s.get_busy() && s.get_dialog_open() && s.get_can_fix_mount()
+        }));
+        locate_fail.store(true, Ordering::SeqCst);
+        click(&app, "Fix mount");
+        assert!(run_until(&app, Duration::from_secs(20), |a| {
+            let s = a.global::<LaunchState>();
+            !s.get_busy() && s.get_status_error() && !s.get_status_text().is_empty()
+        }));
+        assert!(!state.get_dialog_open());
+        assert!(!state.get_can_fix_mount());
+        assert!(!state.get_repair_stale());
+        assert_eq!(state.get_findings().row_count(), 0);
+        locate_fail.store(false, Ordering::SeqCst);
 
         // Where the game process cannot be detected (no process scanning):
         // the request is sent and that is all the status claims; no waiting,

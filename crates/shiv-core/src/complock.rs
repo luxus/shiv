@@ -1889,17 +1889,22 @@ pub struct VpkInspection {
     pub builder_pak: Option<BuilderPak>,
 }
 
+/// True when `installed` is an enabled mod whose id starts with [`MOD_PREFIX`].
+/// A disabled pak does not count: CompLock is not driving the game.
+#[must_use]
+pub fn is_enabled_mod(installed: &crate::sidecar::InstalledMod) -> bool {
+    installed
+        .sidecar
+        .as_ref()
+        .is_some_and(|sidecar| sidecar.mod_id.starts_with(MOD_PREFIX))
+        && installed.vpks.iter().any(|vpk| vpk.enabled)
+}
+
 /// True when an enabled mod whose id starts with [`MOD_PREFIX`] is in `addons`.
 /// A disabled pak does not count: CompLock is not driving the game.
 #[must_use]
 pub fn any_enabled(addons: &std::path::Path) -> bool {
-    crate::sidecar::group(addons).iter().any(|installed| {
-        installed
-            .sidecar
-            .as_ref()
-            .is_some_and(|sidecar| sidecar.mod_id.starts_with(MOD_PREFIX))
-            && installed.vpks.iter().any(|vpk| vpk.enabled)
-    })
+    crate::sidecar::group(addons).iter().any(is_enabled_mod)
 }
 
 /// True when an enabled CompLock HUD++ pak is present in `addons`

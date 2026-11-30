@@ -373,21 +373,21 @@ export component App inherits Window {
                     padding: Theme.s2;
                     spacing: 4px;
 
-                Rectangle {
-                    height: 72px;
+                    Rectangle {
+                        height: 72px;
 
-                    Image {
-                        x: Theme.s2;
-                        y: (parent.height - self.height) / 2;
-                        width: 156px;
-                        height: 64px;
-                        source: @image-url("assets/shiv-wordmark.svg");
-                        image-fit: contain;
-                        horizontal-alignment: left;
+                        Image {
+                            x: Theme.s2;
+                            y: (parent.height - self.height) / 2;
+                            width: 156px;
+                            height: 64px;
+                            source: @image-url("assets/shiv-wordmark.svg");
+                            image-fit: contain;
+                            horizontal-alignment: left;
+                        }
                     }
-                }
 
-                    if ProfilesState.set-up: Dropdown {
+                    if ProfilesState.supported && ProfilesState.set-up: Dropdown {
                         label: "Profile";
                         options: ProfilesState.names;
                         current-index <=> ProfilesState.active-index;

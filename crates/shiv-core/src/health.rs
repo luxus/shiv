@@ -1,6 +1,6 @@
-//! Pre-launch health check: inspection of the addons folder and `gameinfo.gi`.
-//! The check never writes `gameinfo.gi` and never clears a read-only
-//! attribute. Repair is separate.
+//! Pre-launch health check: read-only inspection of the addons folder and
+//! `gameinfo.gi`. Nothing here modifies, renames, or deletes `gameinfo.gi`,
+//! and a read-only attribute is never cleared. Repair is separate.
 //!
 //! Search-path detection follows the old manager's `gameinfo_search_paths.rs`
 //! (`KeyValues` sites under `GameInfo/FileSystem/SearchPaths`, conditions resolved
@@ -354,9 +354,9 @@ fn check_gameinfo(paths: &GamePaths, findings: &mut Vec<Finding>) {
             return;
         }
     };
-    // Same answer as the editor, and it does not write. The read-only
-    // attribute blocks the replace. A sharing violation does not: another
-    // handle shared delete but not write, and the editor's rename still works.
+    // Same replaceability answer as the editor without modifying gameinfo.gi:
+    // read-only attributes block the replace, while a Windows sharing violation
+    // that still allows DELETE and sibling temp files does not.
     if let Some(e) = perf::edit_error(gameinfo) {
         findings.push(Finding::new(
             FindingKind::GameinfoUnwritable,

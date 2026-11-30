@@ -54,6 +54,25 @@ pub(crate) fn resolve_file(path: &Path) -> io::Result<PathBuf> {
     }
 }
 
+/// Verify that a sibling temporary file can be created and removed in `path`'s
+/// parent directory without touching `path`.
+#[cfg(windows)]
+pub(crate) fn probe_writable_dir(path: &Path) -> io::Result<()> {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let tmp = path.with_file_name(format!(
+        ".{name}.shiv-probe-{}-{}.tmp",
+        std::process::id(),
+        TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)?;
+    drop(file);
+    let _ = fs::remove_file(&tmp);
+    Ok(())
+}
+
 /// True when `name` is a single safe path component (no separators, `..`,
 /// `.`, NUL bytes, or control characters).
 pub(crate) fn is_plain_filename(name: &str) -> bool {
