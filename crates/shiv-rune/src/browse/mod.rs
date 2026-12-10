@@ -13,13 +13,15 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::Instant;
 
 use rune::tok::{TextStyle, radius};
-use rune::{AppHandle, Cursor, El, SurfaceFit, TextEdit, col, el, icon, row};
+use rune::{AppHandle, Cursor, El, Pixels, SurfaceFit, TextEdit, col, el, icon, row};
 use rune_kit::Kit;
-use shiv_api::{CatalogIndex, DownloadFile, ModDto, ModQueryRef, NativeListing, SortKey};
+use shiv_api::{
+    CatalogIndex, DownloadFile, HeroIconEntry, ModDto, ModQueryRef, NativeListing, SortKey,
+};
 use shiv_app::describe;
 use shiv_app::runtime::release_freed_memory;
 use shiv_app::source_filter::{self, SourceKey};
-use shiv_app::thumbs::{PixelBuffer, Shape, thumb_url};
+use shiv_app::thumbs::{PixelBuffer, Shape, is_raster_image_url, thumb_url};
 use shiv_core::link::is_web_link;
 use shiv_core::registry::AddedSource;
 
@@ -153,6 +155,26 @@ pub(crate) struct SourceSpan {
 pub(crate) struct RowMeta {
     pub(crate) blurb: Option<Box<str>>,
     pub(crate) thumb_url: Option<Box<str>>,
+    pub(crate) hero_key: Option<Box<str>>,
+}
+
+/// Normalize a hero name or class name for fast case/punctuation-insensitive icon lookup.
+pub(crate) fn normalize_hero_lookup(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let without_article = trimmed
+        .get(..4)
+        .filter(|p| p.eq_ignore_ascii_case("the "))
+        .map_or(trimmed, |_| &trimmed[4..]);
+    let mut out = String::with_capacity(without_article.len());
+    for b in without_article.bytes() {
+        if b.is_ascii_alphanumeric() {
+            out.push(char::from(b.to_ascii_lowercase()));
+        }
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 /// Cached quick-category pill descriptor rebuilt when active sources change.
@@ -196,6 +218,11 @@ fn compute_row_meta(m: &mut ModDto) -> RowMeta {
             .and_then(|d| describe::compact_blurb(d, BROWSE_BLURB_MAX_CHARS))
             .map(String::into_boxed_str),
         thumb_url: thumb_url(m).map(String::into_boxed_str),
+        hero_key: m
+            .hero
+            .as_deref()
+            .and_then(normalize_hero_lookup)
+            .map(String::into_boxed_str),
     }
 }
 
@@ -388,6 +415,9 @@ pub(crate) struct BrowseState {
     pub(crate) banner: Option<(Tone, String)>,
     pub(crate) thumbs: ThumbPool,
     pub(crate) thumb_pixels: ThumbPixels,
+    pub(crate) hero_icon_urls: HashMap<String, String>,
+    pub(crate) hero_icons: ThumbPool,
+    pub(crate) hero_icon_pixels: ThumbPixels,
     pub(crate) gallery_thumbs: ThumbPool,
     pub(crate) gallery_pixels: ThumbPixels,
     pub(crate) max_scroll_bits: Arc<AtomicU32>,
@@ -431,6 +461,15 @@ impl BrowseState {
             banner: None,
             thumbs: ThumbPool::new(),
             thumb_pixels: ThumbPixels::new(PIXEL_CACHE_CAP),
+            hero_icon_urls: HashMap::new(),
+            hero_icons: ThumbPool::with_shape_and_queue(
+                "shiv-rune-hero",
+                1024 * 1024,
+                1,
+                64,
+                Shape::Fit(48, 48),
+            ),
+            hero_icon_pixels: ThumbPixels::new(64),
             gallery_thumbs: ThumbPool::with_shape(
                 "shiv-rune-gallery",
                 8 * 1024 * 1024,
@@ -679,6 +718,40 @@ impl BrowseState {
         self.refresh_active_sources();
     }
 
+    pub(crate) fn set_hero_icons(&mut self, entries: Vec<HeroIconEntry>) {
+        self.hero_icon_urls.clear();
+        for entry in entries {
+            if let Some(key) = normalize_hero_lookup(&entry.name) {
+                self.hero_icon_urls.insert(key, entry.icon_url.clone());
+            }
+            if !entry.class_name.is_empty() {
+                if let Some(cls_key) = normalize_hero_lookup(&entry.class_name) {
+                    self.hero_icon_urls
+                        .entry(cls_key)
+                        .or_insert_with(|| entry.icon_url.clone());
+                }
+                let stripped = entry
+                    .class_name
+                    .strip_prefix("hero_")
+                    .unwrap_or(&entry.class_name);
+                if let Some(short_key) = normalize_hero_lookup(stripped) {
+                    self.hero_icon_urls
+                        .entry(short_key)
+                        .or_insert_with(|| entry.icon_url.clone());
+                }
+            }
+        }
+    }
+
+    /// Resolve a hero head icon for a hero name (used by hero filter chips & trigger).
+    /// Returns `(decoded_pixels, url)` when the hero has an icon URL in the API index.
+    pub(crate) fn hero_icon_for_name(&self, name: &str) -> Option<(Option<&Pixels>, &str)> {
+        let key = normalize_hero_lookup(name)?;
+        let url = self.hero_icon_urls.get(&key)?.as_str();
+        let px = self.hero_icon_pixels.get_display(url, false);
+        Some((px, url))
+    }
+
     /// Drains completed thumbnails **only** when settled (`scroll_settle`), returning `true` if visible state changed.
     pub(crate) fn drain_completed(&mut self) -> bool {
         let mut changed = false;
@@ -690,6 +763,13 @@ impl BrowseState {
                     .insert_with_blur(url, w, h, img.into_rgba(), blurred);
                 changed = true;
             }
+        }
+        let hero_items = self.hero_icons.drain_completed();
+        for (url, img, _) in hero_items {
+            let (w, h) = (img.width(), img.height());
+            self.hero_icon_pixels
+                .insert_with_blur(url, w, h, img.into_rgba(), None);
+            changed = true;
         }
         if self.selected_id.is_some() {
             let g_items = self.gallery_thumbs.drain_completed();
@@ -733,7 +813,7 @@ impl BrowseState {
             if gallery.len() >= 24 {
                 break;
             }
-            if is_web_link(raw) && !gallery.iter().any(|g| g == raw) {
+            if is_web_link(raw) && is_raster_image_url(raw) && !gallery.iter().any(|g| g == raw) {
                 gallery.push(raw.clone());
             }
         }
@@ -867,6 +947,33 @@ impl BrowseState {
             }
         }
 
+        let hero_badge = match mod_dto
+            .hero
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            None => list_view::HeroBadge::None,
+            Some(hero) => {
+                if let Some(url) = meta
+                    .and_then(|m| m.hero_key.as_deref())
+                    .and_then(|k| self.hero_icon_urls.get(k))
+                {
+                    let pixels = self.hero_icon_pixels.get_display(url, false);
+                    if pixels.is_none() {
+                        if self.is_scroll_settled() {
+                            self.hero_icons.request(url);
+                        } else {
+                            self.deferred_thumb_fetch.store(true, Ordering::Relaxed);
+                        }
+                    }
+                    list_view::HeroBadge::Icon { hero, pixels }
+                } else {
+                    list_view::HeroBadge::FallbackPill(hero)
+                }
+            }
+        };
+
         let install_ctrl = list_view::install_control(self, mod_dto, game_running, p, kit, hooks);
 
         row()
@@ -887,6 +994,7 @@ impl BrowseState {
             .child(list_view::row_details(
                 mod_dto,
                 meta.and_then(|m| m.blurb.as_deref()),
+                hero_badge,
                 p,
             ))
             .child(list_view::row_stats(mod_dto, p))

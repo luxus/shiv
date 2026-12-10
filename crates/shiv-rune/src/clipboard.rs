@@ -58,6 +58,30 @@ pub(crate) fn trigger_paste<S: 'static>(
     );
 }
 
+/// Write `value` to the system clipboard on a worker thread and notify `on_done` on the UI thread.
+pub(crate) fn copy_text<S: 'static>(
+    handle: Option<AppHandle<S>>,
+    value: String,
+    on_done: fn(&mut S, bool),
+) {
+    let Some(handle) = handle else {
+        return;
+    };
+    spawn_worker(
+        "shiv-rune-clipboard-copy",
+        move || {
+            let Ok(mut board) = Clipboard::new() else {
+                return false;
+            };
+            board.set_text(value).is_ok()
+        },
+        move |res| {
+            let copied = matches!(res, Ok(true));
+            handle.update(move |app, _| on_done(app, copied));
+        },
+    );
+}
+
 fn expand_home(path: &str) -> PathBuf {
     if let Some(rest) = path.strip_prefix("~/")
         && let Ok(home) = std::env::var("HOME")

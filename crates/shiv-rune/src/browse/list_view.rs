@@ -4,7 +4,10 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use rune::tok::{radius, type_};
-use rune::{Cursor, El, GrowthSpec, ScrollPos, ScrollSpec, col, el, icon, row, spacer, text};
+use rune::{
+    Cursor, El, GrowthSpec, Pixels, ScrollPos, ScrollSpec, SurfaceFit, col, el, icon, row, spacer,
+    text,
+};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Kit, Progress, ScrollBar, SegmentedControl, Switch,
 };
@@ -87,7 +90,38 @@ pub(super) fn install_control<S: 'static>(
         .child(btn.build(kit))
 }
 
-pub(super) fn row_details(mod_dto: &ModDto, blurb: Option<&str>, p: &Palette) -> El {
+/// Hero indicator rendered on a Browse mod card.
+#[derive(Clone, Copy)]
+pub(super) enum HeroBadge<'a> {
+    None,
+    /// Icon-only hero head badge (no text name; tooltip carries the hero name).
+    Icon {
+        hero: &'a str,
+        pixels: Option<&'a Pixels>,
+    },
+    /// Text pill fallback when no hero head icon URL exists (offline or custom tag).
+    FallbackPill(&'a str),
+}
+
+fn hero_head_el(key: impl Into<String>, edge: f32, pixels: Option<&Pixels>, p: &Palette) -> El {
+    let mut box_el = el()
+        .key(key.into())
+        .size(edge, edge)
+        .clip_rounded(radius::SM);
+    if let Some(px) = pixels {
+        box_el = box_el.pixels_fit(px, SurfaceFit::Fit);
+    } else {
+        box_el = box_el.fill(p.sunken).border(1.0, p.border);
+    }
+    box_el
+}
+
+pub(super) fn row_details(
+    mod_dto: &ModDto,
+    blurb: Option<&str>,
+    hero_badge: HeroBadge<'_>,
+    p: &Palette,
+) -> El {
     let author = mod_dto
         .author
         .as_deref()
@@ -96,13 +130,23 @@ pub(super) fn row_details(mod_dto: &ModDto, blurb: Option<&str>, p: &Palette) ->
     if let Some(cat) = mod_dto.category.as_deref().filter(|s| !s.is_empty()) {
         pills = pills.child(ui_kit::pill(cat, p.pill, p.border, p.text_muted));
     }
-    if let Some(hero) = mod_dto.hero.as_deref().filter(|s| !s.is_empty()) {
-        pills = pills.child(ui_kit::pill(
-            hero,
-            p.accent_soft,
-            p.accent.alpha(0.35),
-            p.accent,
-        ));
+    match hero_badge {
+        HeroBadge::None => {}
+        HeroBadge::Icon { hero, pixels } => {
+            pills = pills.child(
+                hero_head_el("row-hero-icon", 22.0, pixels, p)
+                    .help(hero.to_owned())
+                    .label(hero.to_owned()),
+            );
+        }
+        HeroBadge::FallbackPill(hero) => {
+            pills = pills.child(ui_kit::pill(
+                hero,
+                p.accent_soft,
+                p.accent.alpha(0.35),
+                p.accent,
+            ));
+        }
     }
     if mod_dto.is_nsfw {
         pills = pills.child(ui_kit::pill(
@@ -294,7 +338,7 @@ pub(super) fn catalog_header<S: 'static>(
 
 fn hero_picker_trigger<S: 'static>(
     state: &BrowseState,
-    _p: &Palette,
+    p: &Palette,
     kit: &Kit,
     write: fn(&mut S) -> &mut BrowseState,
 ) -> El {
@@ -309,24 +353,68 @@ fn hero_picker_trigger<S: 'static>(
         n => i18n::browse_hero_count(n),
     };
     let active = !state.selected_heroes.is_empty();
-    let mut b = Button::new(label)
-        .variant(if active || state.hero_menu_open {
-            ButtonVariant::Submit
-        } else {
-            ButtonVariant::Outline
+    let selected_heads: Vec<(&str, &Pixels)> = state
+        .selected_heroes
+        .iter()
+        .take(3)
+        .filter_map(|h| {
+            let (px, url) = state.hero_icon_for_name(h)?;
+            if px.is_none() {
+                state.hero_icons.request(url);
+            }
+            px.map(|p| (h.as_str(), p))
         })
-        .control_size(ControlSize::Regular)
+        .collect();
+
+    if selected_heads.is_empty() {
+        let mut b = Button::new(label)
+            .variant(if active || state.hero_menu_open {
+                ButtonVariant::Submit
+            } else {
+                ButtonVariant::Outline
+            })
+            .control_size(ControlSize::Regular)
+            .on_press(move |s: &mut S| {
+                let st = write(s);
+                st.hero_menu_open = !st.hero_menu_open;
+                if st.hero_menu_open {
+                    st.category_menu_open = false;
+                }
+            });
+        if state.heroes.is_empty() {
+            b = b.state(rune_kit::State::Disabled);
+        }
+        return el().key("browse-hero-btn").child(b.build(kit));
+    }
+
+    let mut content = row().gap(6.0).center_y();
+    for (hero, px) in selected_heads {
+        content = content.child(hero_head_el(
+            format!("browse-hero-trigger-icon-{hero}"),
+            18.0,
+            Some(px),
+            p,
+        ));
+    }
+    content = content.child(text(label).font(type_::LABEL).color(p.accent_fg));
+
+    el().key("browse-hero-btn")
+        .h(32.0)
+        .px(10.0)
+        .center()
+        .cursor(Cursor::Pointer)
+        .radius(radius::SM)
+        .fill(p.accent)
+        .border(1.0, p.accent)
+        .hover_fill(p.accent.alpha(0.88))
+        .child(content)
         .on_press(move |s: &mut S| {
             let st = write(s);
             st.hero_menu_open = !st.hero_menu_open;
             if st.hero_menu_open {
                 st.category_menu_open = false;
             }
-        });
-    if state.heroes.is_empty() {
-        b = b.state(rune_kit::State::Disabled);
-    }
-    el().key("browse-hero-btn").child(b.build(kit))
+        })
 }
 
 fn hero_checklist_bar<S: 'static>(
@@ -366,25 +454,36 @@ fn hero_checklist_bar<S: 'static>(
                 ),
         );
 
-    for chunk in state.heroes.chunks(8) {
+    for chunk in state.heroes.chunks(6) {
         let mut r = row().w_full().gap(6.0);
         for h in chunk {
             let selected = state.selected_heroes.contains(h);
             let hero_owned = h.clone();
+            let mut chip_content = row().gap(6.0).center_y();
+            if let Some((px, url)) = state.hero_icon_for_name(h) {
+                if px.is_none() {
+                    state.hero_icons.request(url);
+                }
+                chip_content =
+                    chip_content.child(hero_head_el(format!("hero-opt-icon-{h}"), 20.0, px, p));
+            }
+            chip_content =
+                chip_content.child(text(h.clone()).font(MICRO_MONO).color(if selected {
+                    p.accent_fg
+                } else {
+                    p.text_muted
+                }));
+
             r = r.child(
                 el().key(format!("hero-opt-{h}"))
-                    .px(9.0)
+                    .px(8.0)
                     .py(4.0)
                     .cursor(Cursor::Pointer)
                     .radius(4.0)
                     .fill(if selected { p.accent } else { p.pill })
                     .border(1.0, if selected { p.accent } else { p.border })
                     .hover_fill(if selected { p.accent } else { p.pill_hover })
-                    .child(text(h.clone()).font(MICRO_MONO).color(if selected {
-                        p.accent_fg
-                    } else {
-                        p.text_muted
-                    }))
+                    .child(chip_content)
                     .on_press_tx(move |s: &mut S, tx| {
                         write(s).toggle_hero(&hero_owned);
                         tx.scroll_to_y("browse-scroll", 0.0);

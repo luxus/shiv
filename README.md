@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="style/png/shiv-banner-dark.png" alt="Shiv: Deadlock mod manager. Lean, fast, no bloat. Built in Rust." width="100%">
+  <img src="style/png/shiv-banner-dark.png" alt="Shiv: High-performance native Deadlock mod manager built in Rust." width="100%">
 </p>
 
 <p align="center">
@@ -9,16 +9,17 @@
   <img alt="Platform: Linux and Windows" src="https://img.shields.io/badge/platform-Linux%20%7C%20Windows-c9a84c?labelColor=121110">
 </p>
 
-**Shiv** is a mod manager for
+**Shiv** is a high-performance mod manager for
 [Deadlock](https://store.steampowered.com/app/1422450/Deadlock/) — native,
-GPU-accelerated, and fast. No Electron, no Chromium web engine: a compact
-native binary that opens cleanly and stays responsive. Linux and Windows.
+GPU-accelerated, and built in Rust. No Electron, no Chromium webview: a single
+compact native binary engineered for low memory, instant search, and 120+ Hz
+scrolling on Linux and Windows.
 
 ## What you get
 
 - **Browse and search** the Deadlock Mods catalog — 10,000+ mods with
-  thumbnails, hero and category filters, sorting, and a search that
-  answers as you type.
+  thumbnails, hero head badges on mod cards, hero-head & category filters,
+  sorting, and sub-millisecond search as you type.
 - **Install** mods from the catalog, from a zip/rar/7z/VPK file, from a
   dropped file, or from a pasted link (GameBanana page, 1-click link,
   direct download). Each install shows progress, speed, cancel and
@@ -36,6 +37,13 @@ native binary that opens cleanly and stays responsive. Linux and Windows.
   remove CompLock any time), install their published HUD++/pak packages
   CRC-checked with live build links and HP Bars / Hitsound detection, and
   receive compatible pack updates automatically without waiting on an app release.
+- **Discord Rich Presence** (opt-in, zero background threads or idle CPU when
+  off or out of game): reads Deadlock's `-condebug` log to display your live
+  hero portrait (5 art styles), game phase, match mode, party size, optional
+  match timer, and a configurable tracker profile button (`Deadlock Labs`,
+  `Deadchaps`, `Statlocker`, or `Deadlock API`). Runs automatically while
+  Shiv is open or headlessly via Steam Launch Options
+  (`shiv --launch-with-command -- %command%`).
 - **Crosshair editor** with a live preview, and **performance presets**
   (pretty, balanced, sweaty, potato) with per-setting tweaks, written to
   the game's config.
@@ -53,6 +61,18 @@ native binary that opens cleanly and stays responsive. Linux and Windows.
 - **Launch** the game through Steam with your mods, or without them.
 - NSFW mods stay blurred until you turn them on; the choice resets every
   session.
+
+## How Shiv compares
+
+| Capability | Shiv | Deadlock Mod Manager (DMM) | Grimoire |
+|---|---|---|---|
+| **UI & runtime** | Native Rust + Rune (`wgpu`) GPU UI; no webview | Webview (Tauri / React) | Webview (Tauri / web UI) |
+| **Measured memory (Linux)** | `~158 MB` PSS / `~232 MB` RSS (`~67 MB` private heap) warm idle, `0 kB` leak growth | Browser-engine webview footprint | Browser-engine webview footprint |
+| **Discord Rich Presence** | Native zero-dep gameplay RPC: live hero portrait (5 styles), phase, mode, party size, match timer, tracker button dropdown (`Deadlock Labs`, `Deadchaps`, `Statlocker`, `Deadlock API`), plus headless Steam `%command%` wrapper | Basic app / status presence | — |
+| **CompLock integration** | Built-in Pack Studio with live preview, CRC-verified HUD++/pak deployment, and out-of-band pack updates | Manual / external | Manual / external |
+| **Mod repair & health** | Pre-launch health check + VPK/localization repair overlay with preview & backups | Built-in repair (upstream origin of Shiv's repair engine) | — |
+| **Custom mod sources & interchange** | GameBanana + native `dmm-source` v1 registries + Deadlock Mod Interchange bundles | GameBanana + `dmm-source` + Interchange | GameBanana + Interchange |
+| **Themes & i18n** | 6 themes (incl. OS / Omarchy live sync), Light/Dark, 8 languages | Standard themes | Standard themes |
 
 ## Why it feels fast
 
@@ -144,9 +164,9 @@ unrar C++ build.
 | Crate | Purpose |
 |---|---|
 | `shiv-rune` | Primary Rune GPU desktop frontend (`crates/shiv-rune`), themes, and i18n |
-| `shiv-app` | UI-agnostic app logic: game locator, worker runtime, `PackStore`, thumbnail pool, CLI, link classification |
+| `shiv-app` | UI-agnostic app logic: game locator, worker runtime, `PackStore`, thumbnail pool, native Discord RPC engine, CLI, link classification |
 | `shiv-core` | Game detection, install, load order, profiles, health checks, launch, crosshair, performance, interchange, registries, CompLock |
-| `shiv-api` | Clients for the Deadlock Mods API, GameBanana, and native `dmm-source` registries |
+| `shiv-api` | Clients for the Deadlock Mods API, Deadlock hero assets API, GameBanana, and native `dmm-source` registries |
 | `shiv-repair` | Content repair for VPKs broken by game updates |
 | `vpkmanager`, `vpk-parser`, `kv-parser`, `source2-model` | VPK, KeyValues and Source 2 parsing, derived from the Deadlock Mod Manager |
 

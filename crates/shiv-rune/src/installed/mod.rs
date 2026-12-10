@@ -454,6 +454,14 @@ pub(super) fn build_row_item(
     let version = sc.and_then(|s| s.version_label.clone().or_else(|| s.version.clone()));
     let notes = sc.and_then(|s| s.notes.clone());
     let display_blurb = format_display_blurb(m, cat_match, notes.as_deref(), version.as_deref());
+    let thumb_url = sc
+        .and_then(|s| s.thumbnail_url.clone())
+        .or_else(|| {
+            cat_match
+                .and_then(shiv_api::ModDto::effective_thumbnail_url)
+                .map(ToOwned::to_owned)
+        })
+        .or_else(|| complock_thumb_url(&id, complock_title.as_deref(), pack));
 
     RowItem {
         id,
@@ -461,11 +469,7 @@ pub(super) fn build_row_item(
         version,
         notes,
         display_blurb,
-        thumb_url: sc.and_then(|s| s.thumbnail_url.clone()).or_else(|| {
-            cat_match
-                .and_then(shiv_api::ModDto::effective_thumbnail_url)
-                .map(ToOwned::to_owned)
-        }),
+        thumb_url,
         nsfw: sc
             .and_then(|s| s.nsfw)
             .or_else(|| cat_match.map(|c| c.is_nsfw))
@@ -481,6 +485,37 @@ pub(super) fn build_row_item(
         has_update,
         update_label,
     }
+}
+
+pub(super) fn complock_thumb_url(
+    id: &str,
+    complock_title: Option<&str>,
+    pack: &PackLoad,
+) -> Option<String> {
+    let suffix = id.strip_prefix(complock::MOD_PREFIX);
+    let is_hud = suffix == Some(complock::HUD_ID)
+        || complock_title.is_some_and(|t| t.eq_ignore_ascii_case("HUD++"));
+    if is_hud {
+        return pack
+            .hud()?
+            .shots
+            .first()
+            .and_then(|shot| complock::site_url(&shot.src));
+    }
+    let opt = suffix
+        .and_then(|opt_id| pack.options().iter().find(|o| o.id == opt_id))
+        .or_else(|| {
+            complock_title.and_then(|title| {
+                pack.options()
+                    .iter()
+                    .find(|o| o.title.eq_ignore_ascii_case(title))
+            })
+        })?;
+    opt.after
+        .as_deref()
+        .or_else(|| opt.pics.first().map(|p| p.src.as_str()))
+        .or(opt.before.as_deref())
+        .and_then(complock::site_url)
 }
 
 pub(super) fn published_for_mod(
@@ -679,5 +714,12 @@ mod tests {
         let manual_row = build_row_item(manual_mod, 2, addons, &[], &sources, &pack);
         assert_eq!(manual_row.source_kind, SourceKind::CompLock);
         assert_eq!(manual_row.drift, Drift::Retired);
+
+        let hud_thumb = complock_thumb_url("complock-hud", Some("HUD++"), &pack);
+        assert!(
+            hud_thumb
+                .as_deref()
+                .is_some_and(|u| u.starts_with(complock::SITE_URL))
+        );
     }
 }

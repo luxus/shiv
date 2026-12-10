@@ -580,5 +580,19 @@
   "performance.commented": "（已注释）",
   "complock.update_shiv_title": "更新 Shiv 以获取最新 CompLock 整合包",
   "complock.update_shiv_body": "deadlockconfig.com 需要更新版本的 Shiv。在您更新之前将继续使用缓存的 CompLock 整合包。",
-  "complock.offline_notice": "无法连接到 deadlockconfig.com — 正在显示缓存的 CompLock 整合包数据。"
+  "complock.offline_notice": "无法连接到 deadlockconfig.com — 正在显示缓存的 CompLock 整合包数据。",
+  "settings.rpc.kicker": "DISCORD RICH PRESENCE",
+  "settings.rpc.enable": "在 Discord 显示 Deadlock 英雄、模式与当前阶段",
+  "settings.rpc.show_hero": "显示英雄头像",
+  "settings.rpc.show_timer": "显示对局计时器",
+  "settings.rpc.portrait_style": "英雄头像样式",
+  "settings.rpc.profile_button": "战绩主页按钮",
+  "settings.rpc.off": "关闭",
+  "settings.rpc.copy": "复制",
+  "settings.rpc.copied": "已复制",
+  "settings.rpc.steam_hint": "从 Shiv 启动会自动附带 -condebug。如需通过 Steam 启动按钮以无窗口后台模式运行 RPC，请将以下命令粘贴到 Deadlock 的 Steam 启动选项中：",
+  "settings.rpc.status.idle": "就绪 — Deadlock 运行时自动启用",
+  "settings.rpc.status.waiting_log": "等待 console.log — 请从 Shiv 启动或在 Steam 中添加 -condebug",
+  "settings.rpc.status.connecting": "等待 Discord — {{summary}}",
+  "settings.rpc.status.connected": "已连接 — {{summary}}"
 }

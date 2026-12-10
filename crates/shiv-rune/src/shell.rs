@@ -81,7 +81,7 @@ fn active_screen_content(
                 registries_count: s.settings_ui.saved_sources.len(),
                 cache_counts: (s.browse.thumb_pixels.len(), s.complock.preview_pixels.len()),
             },
-            settings_hooks(),
+            &settings_hooks(),
             overlay_layer,
         ),
     }
@@ -116,6 +116,16 @@ const fn settings_hooks() -> settings::Hooks<State> {
         pick_steam_account: State::pick_steam_account,
         toggle_tracker_site: State::toggle_tracker_site,
         open_registries_in_browse: State::open_registries_in_browse,
+        rpc_enabled: State::set_rpc_enabled,
+        rpc_show_hero_image: State::set_rpc_show_hero_image,
+        rpc_show_match_timer: State::set_rpc_show_match_timer,
+        rpc_portrait_style: State::set_rpc_portrait_style,
+        toggle_rpc_portrait_dropdown: State::toggle_rpc_portrait_dropdown,
+        close_rpc_portrait_dropdown: State::close_rpc_portrait_dropdown,
+        rpc_profile_site: State::set_rpc_profile_site,
+        toggle_rpc_profile_dropdown: State::toggle_rpc_profile_dropdown,
+        close_rpc_profile_dropdown: State::close_rpc_profile_dropdown,
+        copy_rpc_steam_cmd: State::copy_rpc_steam_cmd,
     }
 }
 

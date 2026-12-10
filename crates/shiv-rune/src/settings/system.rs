@@ -8,17 +8,23 @@ use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Progress, State as KitSt
 use shiv_app::runtime::{open_system_link, spawn_open_link};
 use shiv_core::steam_user::parse_account_id;
 
-use super::{CARD_TITLE, Hooks, KICKER, MICRO_MONO, SettingsUiState, ViewCtx};
+use super::{CARD_TITLE, Hooks, KICKER, MICRO_MONO, SettingsUiState, ViewCtx, discord};
 use crate::i18n;
 use crate::icons;
 use crate::theme::Palette;
 use crate::ui_kit::InputSpec;
 use crate::updater::{RELEASES_URL, UpdateStatus};
 
-pub(super) fn system_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: Hooks<S>, wide: bool) -> El {
+pub(super) fn system_section<S: 'static>(
+    ctx: &ViewCtx<'_>,
+    hooks: &Hooks<S>,
+    wide: bool,
+    select_layer: &mut Vec<El>,
+) -> El {
     let p = ctx.p;
     let game_panel = game_folder_section(ctx, hooks);
     let steam_panel = steam_trackers_section(ctx, hooks);
+    let discord_panel = discord::discord_rpc_section(ctx, hooks, select_layer);
     let updates_panel = updates_section(ctx, hooks);
     let sources_panel = registries_shortcut_row(ctx, hooks);
     let runtime_panel = runtime_card(ctx);
@@ -35,7 +41,8 @@ pub(super) fn system_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: Hooks<S>, wid
                     .shrink()
                     .gap(14.0)
                     .child(game_panel)
-                    .child(steam_panel),
+                    .child(steam_panel)
+                    .child(discord_panel),
             )
             .child(
                 col()
@@ -53,6 +60,7 @@ pub(super) fn system_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: Hooks<S>, wid
             .gap(14.0)
             .child(game_panel)
             .child(steam_panel)
+            .child(discord_panel)
             .child(updates_panel)
             .child(sources_panel)
             .child(runtime_panel)
@@ -105,7 +113,7 @@ fn update_action_row<S: 'static>(
     status: &UpdateStatus,
     p: &Palette,
     kit: &Kit,
-    hooks: Hooks<S>,
+    hooks: &Hooks<S>,
 ) -> El {
     let release_url = match status {
         UpdateStatus::Available { url, .. } => Some(url.clone()),
@@ -194,7 +202,7 @@ fn update_action_row<S: 'static>(
     action_row
 }
 
-fn updates_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: Hooks<S>) -> El {
+fn updates_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: &Hooks<S>) -> El {
     let (p, kit, app) = (ctx.p, ctx.kit, ctx.app);
     let status = &ctx.updater.status;
     let action_row = update_action_row(status, p, kit, hooks);
@@ -244,7 +252,7 @@ fn updates_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: Hooks<S>) -> El {
     )
 }
 
-fn registries_shortcut_row<S: 'static>(ctx: &ViewCtx<'_>, hooks: Hooks<S>) -> El {
+fn registries_shortcut_row<S: 'static>(ctx: &ViewCtx<'_>, hooks: &Hooks<S>) -> El {
     let (p, kit, n) = (ctx.p, ctx.kit, ctx.registries_count);
     let open_cb = hooks.open_registries_in_browse;
     row()
@@ -283,7 +291,7 @@ fn registries_shortcut_row<S: 'static>(ctx: &ViewCtx<'_>, hooks: Hooks<S>) -> El
         )
 }
 
-fn game_folder_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: Hooks<S>) -> El {
+fn game_folder_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: &Hooks<S>) -> El {
     let (p, kit, ui, app) = (ctx.p, ctx.kit, ctx.ui, ctx.app);
     let path_line = ui.detected_game_path.as_ref().map_or_else(
         || i18n::game_not_found().to_owned(),
@@ -383,7 +391,7 @@ fn game_folder_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: Hooks<S>) -> El {
     card
 }
 
-fn steam_trackers_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: Hooks<S>) -> El {
+fn steam_trackers_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: &Hooks<S>) -> El {
     let (p, kit, ui, app) = (ctx.p, ctx.kit, ctx.ui, ctx.app);
     let detected = ui.steam_accounts.first().map(|a| a.account_id);
     let resolved = app.resolved_account_id(detected);

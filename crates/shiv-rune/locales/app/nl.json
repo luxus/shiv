@@ -604,5 +604,19 @@
   "performance.commented": "(uitgeschakeld)",
   "complock.update_shiv_title": "Werk Shiv bij voor het nieuwste CompLock-pakket",
   "complock.update_shiv_body": "deadlockconfig.com vereist een nieuwere Shiv-versie. Tot de update wordt je gecachte CompLock-pakket gebruikt.",
-  "complock.offline_notice": "Kan deadlockconfig.com niet bereiken — gecachte CompLock-pakketgegevens worden getoond."
+  "complock.offline_notice": "Kan deadlockconfig.com niet bereiken — gecachte CompLock-pakketgegevens worden getoond.",
+  "settings.rpc.kicker": "DISCORD RICH PRESENCE",
+  "settings.rpc.enable": "Toon Deadlock-held, spelmodus en fase op Discord",
+  "settings.rpc.show_hero": "Heldenportret tonen",
+  "settings.rpc.show_timer": "Matchtimer tonen",
+  "settings.rpc.portrait_style": "Portretstijl van held",
+  "settings.rpc.profile_button": "Profiellink-knop",
+  "settings.rpc.off": "Uit",
+  "settings.rpc.copy": "Kopiëren",
+  "settings.rpc.copied": "Gekopieerd",
+  "settings.rpc.steam_hint": "Starten vanuit Shiv voegt -condebug automatisch toe. Voor de Steam Speel-knop met headless RPC (zonder venster), plak dit in de Steam-opstartopties van Deadlock:",
+  "settings.rpc.status.idle": "Klaar — wordt automatisch actief zodra Deadlock draait",
+  "settings.rpc.status.waiting_log": "Wachten op console.log — start via Shiv of voeg -condebug toe in Steam",
+  "settings.rpc.status.connecting": "Wachten op Discord — {{summary}}",
+  "settings.rpc.status.connected": "Verbonden — {{summary}}"
 }

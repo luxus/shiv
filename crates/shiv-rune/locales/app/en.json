@@ -604,5 +604,19 @@
   "performance.commented": "(commented)",
   "complock.update_shiv_title": "Update Shiv for the latest CompLock pack",
   "complock.update_shiv_body": "deadlockconfig.com requires a newer Shiv release. Using your cached CompLock pack until you update.",
-  "complock.offline_notice": "Could not reach deadlockconfig.com — showing cached CompLock pack data."
+  "complock.offline_notice": "Could not reach deadlockconfig.com — showing cached CompLock pack data.",
+  "settings.rpc.kicker": "DISCORD RICH PRESENCE",
+  "settings.rpc.enable": "Show Deadlock hero, match mode, and phase on Discord",
+  "settings.rpc.show_hero": "Show hero portrait",
+  "settings.rpc.show_timer": "Show match timer",
+  "settings.rpc.portrait_style": "Hero portrait style",
+  "settings.rpc.profile_button": "Profile link button",
+  "settings.rpc.off": "Off",
+  "settings.rpc.copy": "Copy",
+  "settings.rpc.copied": "Copied",
+  "settings.rpc.steam_hint": "Launching from Shiv adds -condebug automatically. To use Steam's Play button with headless RPC (no GUI window), paste this into Deadlock's Steam Launch Options:",
+  "settings.rpc.status.idle": "Ready — activates automatically while Deadlock runs",
+  "settings.rpc.status.waiting_log": "Waiting for console.log — launch from Shiv or add -condebug in Steam",
+  "settings.rpc.status.connecting": "Waiting for Discord — {{summary}}",
+  "settings.rpc.status.connected": "Connected — {{summary}}"
 }

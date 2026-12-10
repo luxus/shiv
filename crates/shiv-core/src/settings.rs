@@ -129,8 +129,66 @@ impl TrackerPreferences {
     }
 }
 
-const fn default_auto_check_updates() -> bool {
+const fn default_true() -> bool {
     true
+}
+
+/// Hero portrait artwork style shown in Discord Rich Presence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HeroPortraitStyle {
+    #[default]
+    Normal,
+    Gloat,
+    Critical,
+    Icon,
+    FullBody,
+}
+
+impl HeroPortraitStyle {
+    pub const ALL: [Self; 5] = [
+        Self::Normal,
+        Self::Gloat,
+        Self::Critical,
+        Self::Icon,
+        Self::FullBody,
+    ];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Normal => "Normal",
+            Self::Gloat => "Gloat",
+            Self::Critical => "Critical",
+            Self::Icon => "Icon",
+            Self::FullBody => "Full Body",
+        }
+    }
+}
+
+/// Discord Rich Presence preferences for Deadlock gameplay.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiscordRpcSettings {
+    pub enabled: bool,
+    #[serde(default = "default_true")]
+    pub show_hero_image: bool,
+    pub show_match_timer: bool,
+    pub hero_portrait_style: HeroPortraitStyle,
+    /// Optional tracker profile button shown on the Discord presence card.
+    pub profile_button_site: Option<TrackerSite>,
+}
+
+impl Default for DiscordRpcSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            show_hero_image: default_true(),
+            show_match_timer: false,
+            hero_portrait_style: HeroPortraitStyle::default(),
+            profile_button_site: None,
+        }
+    }
 }
 
 /// Top-level application preferences saved in `settings.json`.
@@ -143,8 +201,9 @@ pub struct AppSettings {
     pub tracker: TrackerPreferences,
     pub show_nsfw_by_default: bool,
     pub game_path_override: Option<String>,
-    #[serde(default = "default_auto_check_updates")]
+    #[serde(default = "default_true")]
     pub auto_check_updates: bool,
+    pub discord_rpc: DiscordRpcSettings,
 }
 
 impl Default for AppSettings {
@@ -156,7 +215,8 @@ impl Default for AppSettings {
             tracker: TrackerPreferences::default(),
             show_nsfw_by_default: false,
             game_path_override: None,
-            auto_check_updates: default_auto_check_updates(),
+            auto_check_updates: default_true(),
+            discord_rpc: DiscordRpcSettings::default(),
         }
     }
 }
@@ -310,12 +370,22 @@ mod tests {
             show_nsfw_by_default: true,
             game_path_override: Some("/games/Deadlock".into()),
             auto_check_updates: false,
+            discord_rpc: DiscordRpcSettings {
+                enabled: true,
+                show_hero_image: false,
+                show_match_timer: true,
+                hero_portrait_style: HeroPortraitStyle::Critical,
+                profile_button_site: Some(TrackerSite::Deadchaps),
+            },
         };
         save_to(&path, &custom).unwrap();
         assert_eq!(load_from(&path), custom);
 
         let all_false = AppSettings::default();
         assert!(all_false.auto_check_updates);
+        assert!(!all_false.discord_rpc.enabled);
+        assert!(all_false.discord_rpc.show_hero_image);
+        assert_eq!(all_false.discord_rpc.profile_button_site, None);
         save_to(&path, &all_false).unwrap();
         assert_eq!(load_from(&path), all_false);
 
@@ -324,6 +394,7 @@ mod tests {
         let legacy = load_from(&legacy_path);
         assert!(legacy.auto_check_updates);
         assert_eq!(legacy.nav_layout, NavLayout::Sidebar);
+        assert_eq!(legacy.discord_rpc, DiscordRpcSettings::default());
     }
 
     #[test]
